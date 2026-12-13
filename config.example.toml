@@ -1,4 +1,4 @@
-# derecho v0.2.3 configuration reference (standalone, server, or agent)
+# derecho v0.7.0 configuration reference (standalone, server, or agent)
 mode = "standalone" # "standalone" | "server" | "agent"
 
 [server]

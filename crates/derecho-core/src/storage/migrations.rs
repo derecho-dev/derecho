@@ -347,6 +347,12 @@ const MIGRATIONS: &[(i64, &str)] = &[
          agent_id TEXT PRIMARY KEY, received_ts INTEGER NOT NULL, report TEXT NOT NULL
      ) WITHOUT ROWID;",
     ),
+    (
+        17,
+        "ALTER TABLE raw_events ADD COLUMN signature_reason TEXT;
+        CREATE INDEX IF NOT EXISTS idx_raw_evidence ON raw_events(site_id,ts)
+        WHERE traffic_kind='ai_crawler' OR basis='impersonated' OR signature IS NOT NULL;",
+    ),
 ];
 
 pub fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {

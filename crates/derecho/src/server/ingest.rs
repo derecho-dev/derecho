@@ -242,6 +242,19 @@ pub async fn handle_batch(
         })
         .map(|mut ev| {
             sanitize_batch_event(&mut ev);
+            derecho_core::classify::normalize_legacy_address(&mut ev, &payload.version);
+            if ev.signature_evidence.is_some()
+                || ev.signature.is_some()
+                || ev.basis == Some(derecho_core::wire::ClassificationBasis::Signed)
+            {
+                let site = state.catalog.site_by_id(&ev.site_id);
+                derecho_core::classify::bind_signature(
+                    &mut ev,
+                    site.as_ref().map_or(&[], |s| s.domains.as_slice()),
+                );
+            } else {
+                ev.signature_reason = None;
+            }
             ev
         })
         .collect();
@@ -697,6 +710,10 @@ async fn enqueue_client_hit(
         Some(req_method),
         Some(req_scheme),
         Some(req_target_uri),
+    );
+    derecho_core::classify::bind_signature(
+        &mut ev,
+        site_entry.as_ref().map_or(&[], |s| s.domains.as_slice()),
     );
 
     if state

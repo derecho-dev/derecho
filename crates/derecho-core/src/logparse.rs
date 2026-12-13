@@ -310,7 +310,7 @@ pub fn parse_nginx_json(line: &str) -> Option<ParsedLogHit> {
         None
     };
     let scheme = json_opt_str(&["scheme"]).unwrap_or_else(|| "https".to_string());
-    let signature_evidence = extract_log_signature_evidence(
+    let mut signature_evidence = extract_log_signature_evidence(
         json_opt_str(&["sig", "http_signature", "signature"]),
         json_opt_str(&["sig_input", "http_signature_input", "signature_input"]),
         json_opt_str(&["sig_agent", "http_signature_agent", "signature_agent"]),
@@ -319,6 +319,12 @@ pub fn parse_nginx_json(line: &str) -> Option<ParsedLogHit> {
         &scheme,
         &uri,
     );
+
+    if let Some(se) = &mut signature_evidence
+        && v.get("query_redacted").and_then(Value::as_str) == Some("?")
+    {
+        se.target_uri = crate::webbotauth::signature_target(&uri, &se.signature_input, true);
+    }
 
     Some(ParsedLogHit {
         ts,
@@ -394,6 +400,7 @@ fn extract_log_signature_evidence(
 ) -> Option<SignatureEvidence> {
     let signature_input = sig_input.filter(|s| has_web_bot_auth_tag(s))?;
     let signature = sig.filter(|s| !s.trim().is_empty())?;
+    let target_uri = crate::webbotauth::signature_target(uri, &signature_input, false);
     Some(SignatureEvidence {
         signature,
         signature_input,
@@ -401,7 +408,7 @@ fn extract_log_signature_evidence(
         authority: (!host.is_empty()).then(|| host.to_string()),
         method: (!method.is_empty()).then(|| method.to_string()),
         scheme: (!scheme.is_empty()).then(|| scheme.to_string()),
-        target_uri: (!uri.is_empty()).then(|| uri.to_string()),
+        target_uri,
     })
 }
 
@@ -492,6 +499,24 @@ pub fn is_noise_hit(hit: &ParsedLogHit, clean_path: &str, ignore_paths: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_queries_are_not_verifiable_or_forwarded() {
+        for (uri, redacted) in [("/news?secret=value", ""), ("/news", "?")] {
+            let line = serde_json::json!({"ts":1733300000,"uri":uri,"query_redacted":redacted,"host":"example.org","ip":"192.0.2.1","status":200,"sig":"a=:AA==","sig_input":r#"a=("@authority" "@query");tag="web-bot-auth""#});
+            let ev = parse_nginx_json(&line.to_string())
+                .unwrap()
+                .signature_evidence
+                .unwrap();
+            assert!(ev.target_uri.is_none());
+        }
+        let line = serde_json::json!({"ts":1733300000,"status":200,"request":{"remote_ip":"192.0.2.1","host":"example.org","uri":"/news?secret=value","method":"GET","headers":{"Signature":["a=:AA=="],"Signature-Input":[r#"a=("@authority" "@path");tag="web-bot-auth""#]}}});
+        let ev = parse_caddy_json(&line.to_string())
+            .unwrap()
+            .signature_evidence
+            .unwrap();
+        assert_eq!(ev.target_uri.as_deref(), Some("/news"));
+    }
 
     #[test]
     fn parses_caddy_json_line() {

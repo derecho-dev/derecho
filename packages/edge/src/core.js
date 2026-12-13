@@ -159,6 +159,35 @@ function bytesToHex(bytes) {
   return out;
 }
 
+function ipv6Groups(s, strict) {
+  const v4Match = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4Match) {
+    if (strict && v4Match.slice(2).some(x => /^0\d/.test(x))) return null;
+    const octets = [v4Match[2], v4Match[3], v4Match[4], v4Match[5]].map(Number);
+    if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    s = `${v4Match[1]}${hi}:${lo}`;
+  }
+
+  const parts = s.split("::");
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(":") : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+  const missing = parts.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (parts.length === 1 && left.length !== 8) return null;
+  if (parts.length === 2 && missing < (strict ? 1 : 0)) return null;
+
+  const rawGroups = [...left, ...Array(missing).fill("0"), ...right];
+  if (rawGroups.length !== 8) return null;
+  const groups = [];
+  for (const g of rawGroups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(parseInt(g, 16));
+  }
+  return groups;
+}
+
 function formatIpv6Rfc5952(ip) {
   let s = ip.toLowerCase();
   // Strip optional brackets or zone ID
@@ -166,30 +195,8 @@ function formatIpv6Rfc5952(ip) {
   const zoneIdx = s.indexOf("%");
   if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
 
-  // Convert embedded trailing IPv4 (e.g. ::ffff:192.0.2.128) to two 16-bit hex groups
-  const v4Match = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4Match) {
-    const octets = [v4Match[2], v4Match[3], v4Match[4], v4Match[5]].map(Number);
-    if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return ip;
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    s = `${v4Match[1]}${hi}:${lo}`;
-  }
-
-  const parts = s.split("::");
-  if (parts.length > 2) return ip;
-  const left = parts[0] ? parts[0].split(":") : [];
-  const right = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
-  const missing = parts.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (parts.length === 1 && left.length !== 8)) return ip;
-
-  const rawGroups = [...left, ...Array(missing).fill("0"), ...right];
-  if (rawGroups.length !== 8) return ip;
-  const groups = [];
-  for (const g of rawGroups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) return ip;
-    groups.push(parseInt(g, 16));
-  }
+  const groups = ipv6Groups(s, false);
+  if (!groups) return ip;
 
   // IPv4-mapped IPv6 (::ffff:a.b.c.d) -> canonical IPv4 string, matching Rust canonicalize_ip
   if (
@@ -258,6 +265,124 @@ export async function computeVisitorHash(saltBytes, siteId, ip, userAgent) {
 
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
   return bytesToHex(digest.subarray(0, 16));
+}
+
+// Keep this block in sync with @derecho/edge. Only a platform-supplied
+// address and a catalog UA product can provide evidence for a named bot.
+const botIpCache = new Map();
+const botProducts = new Map([...AI_CRAWLERS, ...KNOWN_BOTS].map(([token, name]) =>
+  [name, token.replace(/\/$/, "")]));
+
+function parseAddress(raw) {
+  if (typeof raw !== "string" || raw.length > 45) return null;
+  if (!raw.includes(":")) {
+    const octets = raw.split(".");
+    if (octets.length !== 4 || octets.some(x => !/^(0|[1-9]\d{0,2})$/.test(x) || Number(x) > 255)) return null;
+    return { bits: 32, value: BigInt(octets.reduce((n, x) => n * 256 + Number(x), 0)) };
+  }
+  const groups = ipv6Groups(raw.toLowerCase(), true);
+  if (!groups) return null;
+  const value = groups.reduce((n, x) => (n << 16n) | BigInt(x), 0n);
+  return { bits: 128, value };
+}
+
+function parsePrefix(raw) {
+  if (typeof raw !== "string" || raw.length > 49) return null;
+  const parts = raw.split("/");
+  if (parts.length !== 2 || !/^[1-9]\d{0,2}$/.test(parts[1])) return null;
+  const addr = parseAddress(parts[0]);
+  if (!addr || Number(parts[1]) > addr.bits) return null;
+  const shift = BigInt(addr.bits - Number(parts[1]));
+  return { bits: addr.bits, shift, network: addr.value >> shift };
+}
+
+async function fetchBotIps(hubUrl, token, signal) {
+  const res = await fetch(hubUrl.replace(/\/+$/, "") + "/ingest/v1/bot-ips", {
+    method: "GET", headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal,
+  });
+  // Bound decoded bytes even for compressed or chunked responses. Never
+  // interpret a partial response or a truncated list as a complete feed.
+  if (res.status !== 200 || !res.body) return null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 1024 * 1024) return null;
+    text += decoder.decode(value, { stream: true });
+  }
+  const data = JSON.parse(text + decoder.decode());
+  if (!data?.ranges || !data.fetched_at || !Array.isArray(data.strict) ||
+      !data.strict.every(name => typeof name === "string")) return null;
+  const strict = new Set(data.strict);
+  const feeds = new Map();
+  for (const name of botProducts.keys()) {
+    const values = data.ranges[name];
+    const fetched = data.fetched_at[name];
+    if (!Number.isSafeInteger(fetched) || fetched <= 0 ||
+        !Array.isArray(values) || !values.length || values.length > 8192) continue;
+    feeds.set(name, { fetched, values, strict: strict.has(name) });
+  }
+  return feeds;
+}
+
+async function botIpFeeds(hubUrl, token) {
+  const key = JSON.stringify([hubUrl, token]);
+  const current = botIpCache.get(key);
+  if (current && Date.now() < current.until) return current.pending;
+  botIpCache.delete(key);
+  if (botIpCache.size >= 4) botIpCache.delete(botIpCache.keys().next().value);
+  // Share an in-flight request across bridges. Back off for a minute on
+  // failure and refresh a populated table after five minutes.
+  const entry = { until: Date.now() + 60000 };
+  const controller = new AbortController();
+  let timer;
+  entry.pending = Promise.race([
+    fetchBotIps(hubUrl, token, controller.signal),
+    new Promise(resolve => { timer = setTimeout(() => resolve(null), 1500); }),
+  ]).then(feeds => {
+    if (feeds?.size) entry.until = Date.now() + 300000;
+    return feeds;
+  }).catch(() => null).finally(() => {
+    clearTimeout(timer);
+    controller.abort();
+  });
+  botIpCache.set(key, entry);
+  return entry.pending;
+}
+
+// "on" sends evidence, "observe" only logs the name and result, "off"
+// skips lookup. A missing check is distinct from an advisory miss.
+async function checkBotIp(hubUrl, token, mode = "observe", name, ua, ip) {
+  if (mode !== "on" && mode !== "observe") return;
+  const product = botProducts.get(name);
+  if (!product || !ua.toLowerCase().split(/[\s();,]+/).some(t => t.split("/", 1)[0] === product)) return;
+  let addr = parseAddress(ip);
+  if (!addr) return;
+  // Rust IpAddr::to_canonical maps both dotted and hex ::ffff: addresses.
+  if (addr.bits === 128 && (addr.value >> 32n) === 0xffffn) {
+    addr = { bits: 32, value: addr.value & 0xffffffffn };
+  }
+  const feeds = await botIpFeeds(hubUrl, token).catch(() => null);
+  const feed = feeds?.get(name);
+  if (!feed) return;
+  const age = Math.floor(Date.now() / 1000) - feed.fetched;
+  if (age < 0 || age >= 86400) return;
+  // Parse only the requested product. Reject the entire list if any CIDR
+  // is invalid, even when an earlier prefix already matched.
+  feed.nets ??= feed.values.map(parsePrefix);
+  if (feed.nets.includes(null)) return;
+  const match = feed.nets.some(net =>
+    net.bits === addr.bits && (addr.value >> net.shift) === net.network);
+  const verdict = match ? "in_range" : feed.strict ? "out_of_range" : "no_range";
+  if (mode === "observe") {
+    console.info("[derecho-edge] bot IP", { bot_name: name, address_check: verdict });
+    return;
+  }
+  return verdict;
 }
 
 async function getDailySalt(hubUrl, token, siteId, day, { maxRetries = 2, retryBaseMs = 150, onDeliveryError } = {}) {
@@ -561,7 +686,8 @@ export function extractSignatureEvidence(request) {
     authority: url.host || undefined,
     method: request.method || undefined,
     scheme: url.protocol ? url.protocol.replace(/:$/, "") : undefined,
-    target_uri: `${url.pathname}${url.search}` || undefined,
+    target_uri: request.url.includes("?") && /"@(query|target-uri)"/.test(sigInput)
+      ? undefined : url.pathname || undefined,
   };
   const approxBytes =
     ev.signature.length +
@@ -591,6 +717,7 @@ export function shouldTrackEdgePath(method, pathname) {
 export function createEdgeBridge(opts) {
   const hubUrl = (opts.hubUrl || "").replace(/\/+$/, "");
   const token = opts.token || "";
+  const botIpMode = opts.botIpMode ?? globalThis.process?.env?.DERECHO_BOT_IP_MODE ?? "observe";
   const siteId = opts.siteId || "default";
   const platform = opts.platform || "edge";
   const agentId = opts.agentId || `${platform}:${siteId}`;
@@ -753,6 +880,7 @@ export function createEdgeBridge(opts) {
             referrer_host: referrerHost,
             traffic_kind: cls.traffic_kind,
             bot_name: cls.bot_name,
+            address_check: await checkBotIp(hubUrl, token, botIpMode, cls.bot_name, ua, ip),
             ai_referral: cls.ai_referral,
             country: meta.country,
             region: meta.region,
@@ -814,6 +942,7 @@ export function createEdgeBridge(opts) {
           referrer_host: referrerHost,
           traffic_kind: cls.traffic_kind,
           bot_name: cls.bot_name,
+          address_check: await checkBotIp(hubUrl, token, botIpMode, cls.bot_name, ua, ip),
           ai_referral: cls.ai_referral,
           country: meta.country,
           region: meta.region,

@@ -243,6 +243,7 @@ pub fn enrich_hit(
         basis: Some(class.basis),
         signer,
         signature,
+        signature_reason: None,
         ua_products,
         address_check,
         catalog_version: Some(catalog_version()),
@@ -289,9 +290,7 @@ pub fn attach_signature_from_headers(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         target_uri: target_uri
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+            .and_then(|uri| crate::webbotauth::signature_target(uri.trim(), sig_input_str, false)),
     };
     if se.approx_bytes() > SignatureEvidence::MAX_BYTES {
         ev.signer = se

@@ -196,6 +196,19 @@ pub fn parse_jwk_directory(raw_json: &str) -> Result<Vec<SignerKey>, String> {
     Ok(keys)
 }
 
+/// Never forward query values in signature evidence. If a covered component
+/// needs them, leave the target unavailable rather than checking a guessed URI.
+pub(crate) fn signature_target(uri: &str, input: &str, redacted: bool) -> Option<String> {
+    let path = uri.split('?').next()?;
+    if path.is_empty()
+        || ((redacted || uri.contains('?'))
+            && (input.contains("\"@query\"") || input.contains("\"@target-uri\"")))
+    {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
 /// Fast collector-side check: does `Signature-Input` contain a `web-bot-auth` tag?
 pub fn has_web_bot_auth_tag(sig_input: &str) -> bool {
     sig_input
@@ -294,19 +307,16 @@ pub fn verify_web_bot_auth(
         };
 
         let Some(signer_key) = keys.find_key(&host, keyid) else {
-            if keys.has_host_keys(&host) {
-                // We have this catalog signer's key directory, and the claimed keyid is not in it.
-                fallback_outcome = Some(VerificationOutcome::Invalid {
-                    signer_host: Some(host),
-                    reason: "unknown_key",
-                });
+            // A rotated key can precede the next directory refresh.
+            let reason = if keys.has_host_keys(&host) {
+                "unknown_key"
             } else {
-                // Keys for this signer have not been loaded yet (offline/first boot).
-                fallback_outcome.get_or_insert(VerificationOutcome::Unverified {
-                    signer_host: Some(host),
-                    reason: "keys_not_loaded",
-                });
-            }
+                "keys_not_loaded"
+            };
+            fallback_outcome.get_or_insert(VerificationOutcome::Unverified {
+                signer_host: Some(host),
+                reason,
+            });
             continue;
         };
 
@@ -341,14 +351,14 @@ pub fn verify_web_bot_auth(
             });
             continue;
         }
-        if created > event_ts + CLOCK_SKEW_SECS {
+        if created > event_ts.saturating_add(CLOCK_SKEW_SECS) {
             fallback_outcome = Some(VerificationOutcome::Invalid {
                 signer_host: Some(host),
                 reason: "created_in_future",
             });
             continue;
         }
-        if event_ts > expires + CLOCK_SKEW_SECS {
+        if event_ts > expires.saturating_add(CLOCK_SKEW_SECS) {
             fallback_outcome = Some(VerificationOutcome::Invalid {
                 signer_host: Some(host),
                 reason: "expired",
@@ -694,7 +704,7 @@ fn resolve_component(
                 .map(|a| a.trim().to_ascii_lowercase())
                 .filter(|a| !a.is_empty())
                 .ok_or("missing_authority")?;
-            let uri = evidence.target_uri.as_deref().unwrap_or("/");
+            let uri = evidence.target_uri.as_deref().ok_or("missing_target_uri")?;
             Ok(format!("{scheme}://{authority}{uri}"))
         }
         "signature-agent" => {
@@ -859,6 +869,17 @@ mod tests {
                 agent_name: "ChatGPT-User".into(),
             }
         );
+
+        let (_, replacement) = make_test_keypair([8; 32]);
+        let mut rotated = SignerKeySet::default();
+        rotated.insert_host_keys("chatgpt.com".into(), vec![replacement], now);
+        assert!(matches!(
+            verify_web_bot_auth(&ev_dict, now, &rotated),
+            VerificationOutcome::Unverified {
+                reason: "unknown_key",
+                ..
+            }
+        ));
 
         // 2. Bare-string form (older draft)
         let ev_bare = sign_request(

@@ -13,6 +13,10 @@ pub struct Delivery {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Health {
     pub sampled_ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_address_feeds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_feed_ts: Option<i64>,
     pub pending: u64,
     pub quarantined: u64,
     pub evicted_total: u64,
@@ -24,6 +28,9 @@ pub struct Health {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Source {
     pub number: u32,
+    /// Format capability only. Individual JSON records may omit headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_capable: Option<bool>,
     pub large: bool,
     pub stalled: bool,
     pub unreadable: bool,
@@ -128,6 +135,19 @@ impl Health {
                     .unwrap_or_default();
                 parts.push(format!("Log {} · {}{age}", s.number, issues.join(", ")));
             }
+        }
+        if let Some(count) = self.fresh_address_feeds {
+            parts.push(format!("{count} fresh IP feeds"));
+        }
+        let combined = self
+            .sources
+            .iter()
+            .filter(|s| s.signature_capable == Some(false))
+            .count();
+        if combined > 0 {
+            parts.push(format!(
+                "Combined logs without signature headers: {combined}"
+            ));
         }
         if self.omitted_sources > 0 {
             parts.push(format!(

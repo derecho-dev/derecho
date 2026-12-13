@@ -1,9 +1,7 @@
-use crate::agents::{
-    AddressPolicy, catalog_version, classify_ua_products, lookup_by_signer, role_for_agent,
-};
+use crate::agents::{AddressPolicy, catalog_version, classify_ua_products, role_for_agent};
 use crate::hash::utc_day;
 use crate::storage::writer::MAX_UNRECOGNISED_SIGNERS_PER_SITE_HOUR;
-use crate::wire::{AddressCheck, ClassificationBasis, SignatureStatus, TrafficKind};
+use crate::wire::{AddressCheck, ClassificationBasis, TrafficKind};
 use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -96,8 +94,6 @@ struct StoredRow {
     bot_name: Option<String>,
     agent_id: Option<String>,
     basis: Option<ClassificationBasis>,
-    signer: Option<String>,
-    signature: Option<SignatureStatus>,
     ua_products: Option<String>,
     address_check: Option<AddressCheck>,
 }
@@ -252,51 +248,7 @@ fn rederive_verdict(row: &StoredRow) -> Option<DerivedVerdict> {
         }
     }
 
-    // 2. A past unverified signature from a signer that was *unrecognised* at ingest time
-    //    (not a known catalog signer that failed key verification) and was later added to the
-    //    catalog cannot be cryptographically re-verified (signature evidence was discarded).
-    //    Attribute it respecting the agent's address policy. Never promote `invalid` or
-    //    `"Unverified signed agent (...)"` rows.
-    if row.signature == Some(SignatureStatus::Unverified)
-        && row
-            .bot_name
-            .as_deref()
-            .is_some_and(|b| b.starts_with("Unrecognised signed agent ("))
-        && let Some(ref signer) = row.signer
-        && let Some(entry) = lookup_by_signer(signer)
-    {
-        if entry.traffic_kind() == TrafficKind::AiCrawler {
-            return match row.address_check.unwrap_or(AddressCheck::NoRange) {
-                AddressCheck::InRange => Some(DerivedVerdict {
-                    traffic_kind: "ai_crawler",
-                    bot_name: Some(entry.name),
-                    agent_id: Some(entry.id),
-                    basis: ClassificationBasis::AddressVerified,
-                }),
-                AddressCheck::OutOfRange if entry.address_policy == AddressPolicy::Strict => {
-                    Some(DerivedVerdict {
-                        traffic_kind: "bot",
-                        bot_name: Some(format!("Impersonating {}", entry.name)),
-                        agent_id: Some(entry.id),
-                        basis: ClassificationBasis::Impersonated,
-                    })
-                }
-                _ => Some(DerivedVerdict {
-                    traffic_kind: "ai_crawler",
-                    bot_name: Some(entry.name),
-                    agent_id: Some(entry.id),
-                    basis: ClassificationBasis::Declared,
-                }),
-            };
-        }
-        return Some(DerivedVerdict {
-            traffic_kind: entry.traffic_kind().as_str(),
-            bot_name: Some(entry.name),
-            agent_id: Some(entry.id),
-            basis: ClassificationBasis::Declared,
-        });
-    }
-
+    // A claimed signer alone cannot be authenticated after evidence was discarded.
     None
 }
 
@@ -652,7 +604,6 @@ pub fn reclassify_events(
 
 fn map_stored_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRow> {
     let basis_raw: Option<String> = r.get(9)?;
-    let sig_raw: Option<String> = r.get(11)?;
     let addr_raw: Option<String> = r.get(13)?;
     Ok(StoredRow {
         id: r.get(0)?,
@@ -667,8 +618,6 @@ fn map_stored_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRow> {
         basis: basis_raw
             .as_deref()
             .and_then(ClassificationBasis::from_str_opt),
-        signer: r.get(10)?,
-        signature: sig_raw.as_deref().and_then(SignatureStatus::from_str_opt),
         ua_products: r.get(12)?,
         address_check: addr_raw.as_deref().and_then(AddressCheck::from_str_opt),
     })

@@ -84,7 +84,7 @@ impl ClassificationBasis {
     pub fn display_label(self) -> &'static str {
         match self {
             Self::Signed => "Signed",
-            Self::AddressVerified => "Address verified",
+            Self::AddressVerified => "IP verified",
             Self::Declared => "Declared",
             Self::Impersonated => "Impersonated",
             Self::UnverifiedSignature => "Unverified signature",
@@ -262,6 +262,9 @@ pub struct IngestEvent {
     pub signer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignatureStatus>,
+    /// Stable diagnostic from the verifier. Never store headers or key material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ua_products: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,6 +307,7 @@ impl Default for IngestEvent {
             basis: None,
             signer: None,
             signature: None,
+            signature_reason: None,
             ua_products: None,
             address_check: None,
             catalog_version: None,

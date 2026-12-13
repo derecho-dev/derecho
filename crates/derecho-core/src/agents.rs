@@ -391,7 +391,7 @@ struct CompiledCatalog {
     bot_matchers: Vec<UaMatcher>,
     by_name_lower: HashMap<String, usize>,
     by_id_lower: HashMap<String, usize>,
-    by_signer_host: HashMap<String, usize>,
+    by_signer_host: HashMap<String, Option<usize>>,
     agents: Vec<CompiledAgent>,
 }
 
@@ -480,7 +480,15 @@ impl CompiledCatalog {
 
             for signer in &entry.signers {
                 if let Some(host) = normalize_signer_host(signer) {
-                    by_signer_host.entry(host).or_insert(idx);
+                    // Shared operator keys cannot identify a specific product.
+                    by_signer_host
+                        .entry(host)
+                        .and_modify(|old| {
+                            if *old != Some(idx) {
+                                *old = None;
+                            }
+                        })
+                        .or_insert(Some(idx));
                 }
             }
 
@@ -890,7 +898,12 @@ pub fn lookup_agent(name_or_id: &str) -> Option<AgentEntry> {
 pub fn lookup_by_signer(signer: &str) -> Option<AgentEntry> {
     let host = normalize_signer_host(signer)?;
     let guard = ACTIVE_CATALOG.read().ok()?;
-    let &idx = guard.compiled.by_signer_host.get(&host)?;
+    let idx = guard
+        .compiled
+        .by_signer_host
+        .get(&host)
+        .copied()
+        .flatten()?;
     Some(guard.compiled.agents[idx].entry.clone())
 }
 

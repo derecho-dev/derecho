@@ -686,10 +686,10 @@ fn commit_events(
                 referrer_host, traffic_kind, bot_name, ai_referral,
                 country, region, city, browser, os, device,
                 utm_source, utm_medium, utm_campaign, viewport, source, event_name,
-                agent_id, basis, signer, signature, ua_products, asn, address_check, catalog_version
+                agent_id, basis, signer, signature, ua_products, asn, address_check, catalog_version, signature_reason
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31
              )",
         )?;
 
@@ -867,6 +867,7 @@ fn commit_events(
                 asn_i64,
                 ev.address_check.map(|a| a.as_str()),
                 ev.catalog_version,
+                ev.signature_reason,
             ])?;
 
             match ev.traffic_kind {

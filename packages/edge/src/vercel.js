@@ -1,11 +1,5 @@
 import { createEdgeBridge } from "./core.js";
 
-function firstForwardedIp(request) {
-  const xff = request.headers.get("x-forwarded-for");
-  if (xff) return xff.split(",")[0].trim();
-  return request.headers.get("x-real-ip") || "";
-}
-
 /**
  * Vercel Edge Middleware (`middleware.ts` / `middleware.js`).
  * Works with Next.js (`NextResponse.next()`), Astro, SvelteKit, and framework-free Vercel Edge.
@@ -17,6 +11,7 @@ export function createVercelMiddleware(options = {}) {
       hubUrl: options.hubUrl || env.DERECHO_HUB_URL,
       token: options.token || env.DERECHO_AGENT_TOKEN,
       siteId: options.siteId || env.DERECHO_SITE_ID || "default",
+      botIpMode: options.botIpMode ?? env.DERECHO_BOT_IP_MODE,
       selfHosts: options.selfHosts,
       maxRetries: options.maxRetries,
       retryBaseMs: options.retryBaseMs,
@@ -39,7 +34,8 @@ export function createVercelMiddleware(options = {}) {
       options.waitUntil || (event && typeof event.waitUntil === "function" ? (p) => event.waitUntil(p) : undefined);
 
     const meta = {
-      ip: firstForwardedIp(request),
+      // Never select a client-controlled hop from a proxy chain.
+      ip: request.ip || request.headers.get("x-vercel-forwarded-for") || "",
       country: country && country.length === 2 ? country : undefined,
       region: region || undefined,
       city: city || undefined,

@@ -166,7 +166,7 @@
             {% if is_log_only %}
             <span class="legend-item"><span class="swatch req"></span>Unverified requests</span>
             {% else %}
-            <span class="legend-item"><span class="swatch human"></span>Verified pageviews</span>
+            <span class="legend-item"><span class="swatch human"></span>Browser pageviews</span>
             {% endif %}
             {% if report.readership.has_server %}<span class="legend-item"><span class="swatch ai"></span>AI requests</span>{% endif %}
           </div>
@@ -256,6 +256,11 @@
     <div class="grid-2" id="ai-activity">
       <section class="block">
         <h2>AI activity by provider</h2>
+        {% if let Some(e) = report.evidence %}
+        {% if e.claims > 0 || e.legacy > 0 || e.unverified > 0 || e.invalid > 0 || e.signed > 0 %}
+        <p class="muted">Retained requests · IP verdicts for {{ self.num(e.checked) }} of {{ self.num(e.claims) }} AI claims{% if e.legacy > 0 %} · {{ self.num(e.legacy) }} older claims without evidence{% endif %}. All signatures · {{ self.num(e.signed) }} verified · {{ self.num(e.invalid) }} failed · {{ self.num(e.unverified) }} unchecked.</p>
+        {% endif %}
+        {% endif %}
         <p class="muted">{% if report.readership.partial_referrals %}Referral detail covers retained events only.{% else %}{{ self.num(report.overview.ai_referral_views) }} of {{ self.num(report.overview.pageviews) }} {% if is_log_only %}log views{% else %}pageviews{% endif %} came from AI tools.{% endif %}</p>
         {% if !report.readership.providers.is_empty() %}
         <div class="table-scroll"><table>

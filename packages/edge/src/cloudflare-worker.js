@@ -22,6 +22,7 @@ export function createCloudflareWorkerHandler(options = {}) {
         hubUrl: options.hubUrl || env?.DERECHO_HUB_URL,
         token: options.token || env?.DERECHO_AGENT_TOKEN,
         siteId: options.siteId || env?.DERECHO_SITE_ID || "default",
+        botIpMode: options.botIpMode ?? env?.DERECHO_BOT_IP_MODE,
         selfHosts: options.selfHosts,
         maxRetries: options.maxRetries,
         retryBaseMs: options.retryBaseMs,

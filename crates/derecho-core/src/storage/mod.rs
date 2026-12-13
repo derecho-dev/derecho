@@ -1001,6 +1001,8 @@ mod tests {
                 r.overview.ai_crawler_hits, 1,
                 "site {site} expected 1 assistant"
             );
+            let counts = r.evidence.as_ref().unwrap();
+            assert_eq!((counts.claims, counts.signed, counts.checked), (1, 1, 0));
             assert_eq!(r.overview.pageviews, 0, "site {site} expected 0 people");
             assert_eq!(r.overview.bot_hits, 0, "site {site} expected 0 junk");
             assert_eq!(r.ai_crawlers.len(), 1);
@@ -1229,8 +1231,8 @@ mod tests {
             .unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.scanned, 2);
-        assert_eq!(dry.changed, 2);
-        assert_eq!(dry.audience_moves.get("junk->assistants").copied(), Some(2));
+        assert_eq!(dry.changed, 1);
+        assert_eq!(dry.audience_moves.get("junk->assistants").copied(), Some(1));
         assert!(
             store
                 .list_annotations("s1", now - 3600, now + 3600)
@@ -1250,15 +1252,15 @@ mod tests {
             .unwrap();
         assert!(!real.dry_run);
         assert_eq!(real.scanned, 2);
-        assert_eq!(real.changed, 2);
+        assert_eq!(real.changed, 1);
         assert_eq!(real.affected_hours, 1);
 
         let after = store
             .query_report("s1", now - 7200, now + 3600, 10)
             .unwrap();
-        assert_eq!(after.overview.ai_crawler_hits, 2);
-        assert_eq!(after.overview.bot_hits, 0);
-        assert_eq!(after.ai_crawlers.len(), 2);
+        assert_eq!(after.overview.ai_crawler_hits, 1);
+        assert_eq!(after.overview.bot_hits, 1);
+        assert_eq!(after.ai_crawlers.len(), 1);
         for row in &after.ai_crawlers {
             assert_eq!(row.basis, ClassificationBasis::Declared);
             assert_eq!(row.declared_hits, 1);

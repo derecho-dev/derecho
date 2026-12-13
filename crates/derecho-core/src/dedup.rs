@@ -272,6 +272,13 @@ fn merge_events(a: IngestEvent, b: IngestEvent) -> IngestEvent {
         basis,
         signer,
         signature,
+        signature_reason: if signature == Some(crate::wire::SignatureStatus::Verified) {
+            None
+        } else if srv_wins {
+            srv.signature_reason.or(js.signature_reason)
+        } else {
+            js.signature_reason.or(srv.signature_reason)
+        },
         ua_products: srv.ua_products.or(js.ua_products),
         address_check,
         catalog_version: srv.catalog_version.or(js.catalog_version),

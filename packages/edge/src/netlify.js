@@ -16,6 +16,7 @@ export function createNetlifyEdgeHandler(options = {}) {
       hubUrl: options.hubUrl || envGet("DERECHO_HUB_URL"),
       token: options.token || envGet("DERECHO_AGENT_TOKEN"),
       siteId: options.siteId || envGet("DERECHO_SITE_ID") || "default",
+      botIpMode: options.botIpMode ?? envGet("DERECHO_BOT_IP_MODE"),
       selfHosts: options.selfHosts,
       maxRetries: options.maxRetries,
       retryBaseMs: options.retryBaseMs,
@@ -25,7 +26,7 @@ export function createNetlifyEdgeHandler(options = {}) {
 
     const geo = context?.geo || {};
     const meta = {
-      ip: context?.ip || request.headers.get("x-nf-client-connection-ip") || "",
+      ip: context?.ip || "",
       country: geo.country?.code && geo.country.code.length === 2 ? geo.country.code : undefined,
       region: geo.subdivision?.code || undefined,
       city: geo.city || undefined,

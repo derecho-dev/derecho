@@ -201,6 +201,10 @@ pub async fn run_agent(
                     stalled,
                     unreadable,
                     sampled: true,
+                    signature_capable: Some(!matches!(
+                        src.format,
+                        derecho_core::config::LogFormat::NginxCombined
+                    )),
                     issue_since_ts,
                 };
             }

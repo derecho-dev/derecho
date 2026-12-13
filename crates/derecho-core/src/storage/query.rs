@@ -174,13 +174,33 @@ pub struct RecentEvent {
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis: Option<ClassificationBasis>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub signature_reason: Option<String>,
+    #[serde(default)]
+    pub address_check: Option<String>,
 }
 
 impl RecentEvent {
-    pub fn basis_label(&self) -> &'static str {
-        self.basis
+    pub fn basis_label(&self) -> String {
+        let basis = self
+            .basis
             .map(ClassificationBasis::display_label)
-            .unwrap_or("—")
+            .unwrap_or("—");
+        let status = match self.signature.as_deref() {
+            Some("invalid") => "Signature failed",
+            Some("unverified") => "Signature unchecked",
+            _ => return basis.to_owned(),
+        };
+        if matches!(
+            self.basis,
+            None | Some(ClassificationBasis::None | ClassificationBasis::UnverifiedSignature)
+        ) {
+            status.to_owned()
+        } else {
+            format!("{basis} · {status}")
+        }
     }
 
     pub fn format_location(&self) -> String {
@@ -227,7 +247,7 @@ impl RecentEvent {
 
     pub fn source_label(&self) -> &'static str {
         match self.source.as_str() {
-            "hybrid" => "Verified",
+            "hybrid" => "Browser + log",
             "js" => "Browser",
             "pixel" => "Pixel",
             _ => "Log",
@@ -445,8 +465,50 @@ pub fn is_user_assistant_bot(bot_name: &str) -> bool {
     role_for_agent(bot_name).is_assistant()
 }
 
+/// Site-wide counts over retained raw events only. Signatures may accompany
+/// ordinary bots, and can overlap an address check.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct EvidenceCounts {
+    pub claims: i64,
+    pub checked: i64,
+    pub legacy: i64,
+    pub signed: i64,
+    pub invalid: i64,
+    pub unverified: i64,
+}
+
+fn query_evidence(
+    conn: &Connection,
+    site: &str,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<EvidenceCounts> {
+    conn.query_row(
+        "SELECT
+        COUNT(*) FILTER (WHERE (traffic_kind='ai_crawler' AND basis IS NOT NULL) OR basis='impersonated'),
+        COUNT(*) FILTER (WHERE (traffic_kind='ai_crawler' OR basis='impersonated') AND basis IS NOT NULL AND address_check IN ('in_range','out_of_range')),
+        COUNT(*) FILTER (WHERE traffic_kind='ai_crawler' AND basis IS NULL),
+        COUNT(*) FILTER (WHERE signature='verified'),
+        COUNT(*) FILTER (WHERE signature='invalid'),
+        COUNT(*) FILTER (WHERE signature='unverified')
+        FROM raw_events WHERE site_id=?1 AND ts>=?2 AND ts<=?3
+          AND (traffic_kind='ai_crawler' OR basis='impersonated' OR signature IS NOT NULL)",
+        params![site, from, to],
+        |r| Ok(EvidenceCounts {
+            claims: r.get(0)?,
+            checked: r.get(1)?,
+            legacy: r.get(2)?,
+            signed: r.get(3)?,
+            invalid: r.get(4)?,
+            unverified: r.get(5)?,
+        }),
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteReport {
+    #[serde(default)]
+    pub evidence: Option<EvidenceCounts>,
     pub overview: OverviewStats,
     #[serde(default)]
     pub previous: Option<OverviewStats>,
@@ -1018,7 +1080,7 @@ pub fn query_recent_events_page(
     let sql = format!(
         "SELECT ts, path, status, bytes, referrer_host, traffic_kind, bot_name,
                 ai_referral, country, region, city, browser, os, device, source, event_name,
-                agent_id, basis
+                agent_id, basis, signature, signature_reason, address_check
          FROM raw_events
          WHERE site_id = ?1{where_kind}
          ORDER BY ts DESC, id DESC
@@ -1045,6 +1107,9 @@ pub fn query_recent_events_page(
             source: r.get(14)?,
             event_name: r.get(15)?,
             agent_id: r.get(16)?,
+            signature: r.get(18)?,
+            signature_reason: r.get(19)?,
+            address_check: r.get(20)?,
             basis: basis_raw
                 .as_deref()
                 .and_then(ClassificationBasis::from_str_opt),
@@ -1528,6 +1593,9 @@ fn report_in_hours(
             goals: vec![],
             audience: AudienceSplit::default(),
             readership: Readership::default(),
+            evidence: (!filter.has_drilldown())
+                .then(|| query_evidence(conn, site_id, cur_from, to_ts))
+                .transpose()?,
             changes: vec![],
             annotations: vec![],
             funnels: vec![],
@@ -1948,6 +2016,9 @@ fn report_in_hours(
         goals: vec![],
         audience: AudienceSplit::default(),
         readership: Readership::default(),
+        evidence: (!filter.has_drilldown())
+            .then(|| query_evidence(conn, site_id, cur_from, to_ts))
+            .transpose()?,
         changes: vec![],
         annotations: vec![],
         funnels: vec![],

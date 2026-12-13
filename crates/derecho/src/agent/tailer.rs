@@ -226,7 +226,7 @@ fn read_lines_into(
 
         let day = utc_day(hit.ts);
         let (salt, local) = salts.get_with_origin(&site_id, day);
-        if let Some(ev) = derecho_core::client::enrich_hit(
+        if let Some(mut ev) = derecho_core::client::enrich_hit(
             config,
             geo,
             &salt,
@@ -248,6 +248,12 @@ fn read_lines_into(
                 signature_evidence: hit.signature_evidence,
             },
         ) {
+            if config.mode == derecho_core::config::Mode::Standalone {
+                derecho_core::classify::bind_signature(
+                    &mut ev,
+                    site_cfg.map_or(&[], |s| s.domains.as_slice()),
+                );
+            }
             if local && config.mode == derecho_core::config::Mode::Agent {
                 poll.fallback_events += 1;
             }

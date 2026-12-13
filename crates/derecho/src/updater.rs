@@ -4,6 +4,7 @@ use derecho_core::agents::{
     CatalogSwapResult, DEFAULT_PUBLIC_CATALOG_URL, address_feeds, catalog_signer_hosts,
     replace_feed_catalog_checked, verify_catalog_envelope,
 };
+pub use derecho_core::botip::parse_prefixes_json;
 use derecho_core::botip::update_dynamic_bot_ips;
 use derecho_core::geo::{GeoIpHolder, GeoIpResolver};
 use derecho_core::storage::SqliteStore;
@@ -15,7 +16,6 @@ use derecho_core::webbotauth::{
 use flate2::read::GzDecoder;
 use rand::Rng;
 use reqwest::Client;
-use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -30,37 +30,6 @@ const DAILY_INTERVAL: Duration = Duration::from_secs(86_400);
 
 pub fn default_catalog_url() -> String {
     DEFAULT_PUBLIC_CATALOG_URL.to_string()
-}
-
-#[derive(Debug, Deserialize)]
-struct PrefixFeed {
-    #[serde(default)]
-    prefixes: Vec<PrefixEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PrefixEntry {
-    #[serde(rename = "ipv4Prefix")]
-    ipv4: Option<String>,
-    #[serde(rename = "ipv6Prefix")]
-    ipv6: Option<String>,
-}
-
-/// Extract IPv4 and IPv6 CIDR prefixes from an OpenAI/Perplexity/Google-style JSON feed.
-pub fn parse_prefixes_json(raw: &str) -> Vec<String> {
-    let Ok(feed) = serde_json::from_str::<PrefixFeed>(raw) else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(feed.prefixes.len());
-    for entry in feed.prefixes {
-        if let Some(v4) = entry.ipv4 {
-            out.push(v4);
-        }
-        if let Some(v6) = entry.ipv6 {
-            out.push(v6);
-        }
-    }
-    out
 }
 
 /// Read the `.dbip-version` stamp alongside `geo_path`, if present.
@@ -333,15 +302,30 @@ pub async fn refresh_ai_crawler_ips() -> anyhow::Result<usize> {
     let mut merged: HashMap<String, Vec<String>> = HashMap::new();
     for (bot_name, url) in &feeds {
         match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
-                Ok(text) => {
-                    let cidrs = parse_prefixes_json(&text);
+            Ok(mut resp) if resp.status().is_success() => {
+                let mut data = Vec::new();
+                loop {
+                    let chunk = match resp.chunk().await {
+                        Ok(Some(chunk)) => chunk,
+                        Ok(None) => break,
+                        Err(_) => {
+                            data.clear();
+                            break;
+                        }
+                    };
+                    if data.len() + chunk.len() > derecho_core::botip::MAX_FEED_BYTES {
+                        data.clear();
+                        break;
+                    }
+                    data.extend_from_slice(&chunk);
+                }
+                if let Ok(text) = std::str::from_utf8(&data) {
+                    let cidrs = parse_prefixes_json(text);
                     if !cidrs.is_empty() {
                         merged.insert(bot_name.clone(), cidrs);
                     }
                 }
-                Err(e) => tracing::debug!(bot = %bot_name, error = %e, "failed reading AI IP feed"),
-            },
+            }
             Ok(resp) => {
                 tracing::debug!(bot = %bot_name, status = %resp.status(), "AI IP feed returned non-200");
             }
@@ -441,7 +425,7 @@ pub async fn refresh_signer_key_directories(cache_path: Option<&Path>) -> anyhow
     Ok(updated_total)
 }
 
-/// Spawn a daily background loop that refreshes the signed agent catalog feed (when enabled),
+/// Spawn a four-hour background loop that refreshes the signed agent catalog feed (when enabled),
 /// triggers automatic reclassification when `catalog_version` advances, refreshes Web Bot Auth
 /// key directories for catalog signers, and refreshes official AI crawler IP feeds on the hub.
 pub fn spawn_catalog_and_ip_refresher(
@@ -452,6 +436,12 @@ pub fn spawn_catalog_and_ip_refresher(
     retention_days: u32,
 ) {
     let url = catalog_url.unwrap_or_else(default_catalog_url);
+    let ip_cache = cache_path
+        .as_ref()
+        .map(|p| p.with_file_name("bot-ips.json"));
+    if let Some(path) = &ip_cache {
+        let _ = derecho_core::botip::load_cache(path);
+    }
     let keys_cache_path = cache_path
         .as_ref()
         .and_then(|p| p.parent().map(|dir| dir.join("signer-keys.json")));
@@ -498,17 +488,24 @@ pub fn spawn_catalog_and_ip_refresher(
                 }
             }
             match refresh_ai_crawler_ips().await {
-                Ok(n) => tracing::info!(cidrs = n, "refreshed official AI crawler IP ranges"),
+                Ok(n) => {
+                    tracing::info!(cidrs = n, "refreshed official AI crawler IP ranges");
+                    if let Some(path) = &ip_cache
+                        && let Err(e) = derecho_core::botip::save_cache(path)
+                    {
+                        tracing::warn!(error=%e,"cannot cache IP ranges");
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "AI crawler IP refresh failed; keeping fallback ranges")
                 }
             }
-            tokio::time::sleep(DAILY_INTERVAL).await;
+            tokio::time::sleep(Duration::from_secs(4 * 3600)).await;
         }
     });
 }
 
-/// Spawn a daily background loop that refreshes official AI crawler IP feeds on the hub.
+/// Spawn a four-hour background loop that refreshes official AI crawler IP feeds on the hub.
 pub fn spawn_ai_bot_ip_refresher() {
     spawn_catalog_and_ip_refresher(false, None, None, None, 90);
 }

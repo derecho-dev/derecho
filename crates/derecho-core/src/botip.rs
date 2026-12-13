@@ -1,120 +1,239 @@
+//! A failed refresh must never turn an old prefix list into negative evidence.
 use crate::agents::{AddressPolicy, address_policy, fallback_ip_check};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
-/// Dynamic, hot-swappable AI crawler IP ranges fetched from official provider JSON feeds.
-#[derive(Debug, Default)]
-struct DynamicBotIps {
-    /// Map of canonical provider/bot key (e.g. `"GPTBot"`, `"PerplexityBot"`) -> parsed CIDRs.
-    by_bot: HashMap<String, Vec<IpNet>>,
-    /// Raw CIDR strings exported to remote agents via `GET /ingest/v1/bot-ips`.
-    raw_by_bot: HashMap<String, Vec<String>>,
-    updated_ts: Option<i64>,
+pub const MAX_AGE_SECS: i64 = 86_400;
+pub const MAX_FEED_BYTES: usize = 1024 * 1024;
+const MAX_PREFIXES: usize = 8192;
+
+#[derive(Clone, Debug)]
+struct Feed {
+    nets: Vec<IpNet>,
+    fetched: i64,
 }
 
-static DYNAMIC_BOT_IPS: LazyLock<RwLock<DynamicBotIps>> =
-    LazyLock::new(|| RwLock::new(DynamicBotIps::default()));
+impl Feed {
+    fn fresh(&self, now: i64) -> bool {
+        self.fetched > 0 && (-60..MAX_AGE_SECS).contains(&now.saturating_sub(self.fetched))
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BotIpFeedPayload {
-    pub updated_ts: Option<i64>,
-    pub ranges: HashMap<String, Vec<String>>,
+    fn parse(values: &[String], fetched: i64) -> Option<Self> {
+        if values.is_empty() || values.len() > MAX_PREFIXES {
+            return None;
+        }
+        let nets = values
+            .iter()
+            .map(|s| {
+                s.trim()
+                    .parse::<IpNet>()
+                    .ok()
+                    .filter(|net| net.prefix_len() > 0)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { nets, fetched })
+    }
+
+    fn verdict(&self, ip: IpAddr, strict: bool, now: i64) -> Option<bool> {
+        if !self.fresh(now) {
+            return None;
+        }
+        if self.nets.iter().any(|net| net.contains(&ip)) {
+            Some(true)
+        } else if strict {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
-/// Replace the dynamic AI crawler IP table in memory (merged with compiled-in fallbacks on lookup).
-pub fn update_dynamic_bot_ips(ranges: HashMap<String, Vec<String>>, updated_ts: i64) -> usize {
-    let mut parsed: HashMap<String, Vec<IpNet>> = HashMap::new();
-    let mut clean_raw: HashMap<String, Vec<String>> = HashMap::new();
-    let mut total_cidrs = 0usize;
-    for (bot, cidrs) in ranges {
-        let mut nets = Vec::new();
-        let mut valid_strs = Vec::new();
-        for c in cidrs {
-            if let Ok(net) = c.trim().parse::<IpNet>() {
-                nets.push(net);
-                valid_strs.push(net.to_string());
+#[derive(Default)]
+struct Table(HashMap<String, Feed>);
+impl Table {
+    fn merge(&mut self, payload: BotIpFeedPayload, now: i64) -> usize {
+        let mut count = 0;
+        for (name, values) in payload.ranges {
+            let Some(ts) = payload.fetched_at.get(&name).copied().or_else(|| {
+                payload
+                    .fetched_at
+                    .is_empty()
+                    .then_some(payload.updated_ts)
+                    .flatten()
+            }) else {
+                continue;
+            };
+            if name.len() > 128 || self.0.get(&name).is_some_and(|old| old.fetched > ts) {
+                continue;
+            }
+            if let Some(feed) = Feed::parse(&values, ts).filter(|f| f.fresh(now)) {
+                count += feed.nets.len();
+                self.0.insert(name, feed);
             }
         }
-        if !nets.is_empty() {
-            total_cidrs += nets.len();
-            parsed.insert(bot.clone(), nets);
-            clean_raw.insert(bot, valid_strs);
-        }
+        self.0.retain(|_, f| f.fresh(now));
+        count
     }
-    if let Ok(mut guard) = DYNAMIC_BOT_IPS.write() {
-        guard.by_bot = parsed;
-        guard.raw_by_bot = clean_raw;
-        guard.updated_ts = Some(updated_ts);
-    }
-    total_cidrs
+}
+static TABLE: LazyLock<RwLock<Table>> = LazyLock::new(|| RwLock::new(Table::default()));
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BotIpFeedPayload {
+    /// Old collectors see only the oldest timestamp and fresh ranges.
+    pub updated_ts: Option<i64>,
+    pub ranges: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub fetched_at: HashMap<String, i64>,
+    #[serde(default)]
+    pub strict: Vec<String>,
 }
 
-/// Export current dynamic bot IP ranges for remote agents (`GET /ingest/v1/bot-ips`).
+pub fn install_payload(payload: BotIpFeedPayload) -> usize {
+    TABLE
+        .write()
+        .map(|mut table| table.merge(payload, chrono::Utc::now().timestamp()))
+        .unwrap_or(0)
+}
+
+pub fn update_dynamic_bot_ips(ranges: HashMap<String, Vec<String>>, updated_ts: i64) -> usize {
+    install_payload(BotIpFeedPayload {
+        ranges,
+        updated_ts: Some(updated_ts),
+        ..Default::default()
+    })
+}
+
 pub fn export_dynamic_bot_ips() -> BotIpFeedPayload {
-    match DYNAMIC_BOT_IPS.read() {
-        Ok(g) => BotIpFeedPayload {
-            updated_ts: g.updated_ts,
-            ranges: g.raw_by_bot.clone(),
-        },
-        Err(_) => BotIpFeedPayload {
-            updated_ts: None,
-            ranges: HashMap::new(),
-        },
+    let now = chrono::Utc::now().timestamp();
+    let mut out = BotIpFeedPayload::default();
+    if let Ok(table) = TABLE.read() {
+        for (name, feed) in &table.0 {
+            if !feed.fresh(now) {
+                continue;
+            }
+            out.ranges.insert(
+                name.clone(),
+                feed.nets.iter().map(ToString::to_string).collect(),
+            );
+            out.fetched_at.insert(name.clone(), feed.fetched);
+            if address_policy(name) == AddressPolicy::Strict {
+                out.strict.push(name.clone());
+            }
+        }
     }
+    out.updated_ts = out.fetched_at.values().min().copied();
+    out.strict.sort();
+    out
 }
 
-/// Return `(feed_count, total_cidrs, updated_ts)` for Fleet Health diagnostics.
 pub fn dynamic_bot_ip_stats() -> (usize, usize, Option<i64>) {
-    match DYNAMIC_BOT_IPS.read() {
-        Ok(g) => {
-            let feeds = g.by_bot.len();
-            let cidrs: usize = g.by_bot.values().map(Vec::len).sum();
-            (feeds, cidrs, g.updated_ts)
-        }
-        Err(_) => (0, 0, None),
-    }
+    let out = export_dynamic_bot_ips();
+    (
+        out.ranges.len(),
+        out.ranges.values().map(Vec::len).sum(),
+        out.updated_ts,
+    )
 }
 
-/// Verify whether `ip_str` belongs to the published official IP range for `bot_name`.
-/// Checks dynamically-synced official feeds first, falling back to the active agent catalog's
-/// fallback ranges and respecting each agent's `AddressPolicy` (`Strict` vs `Advisory`).
-pub fn verify_ai_crawler_ip(bot_name: &str, ip_str: &str) -> Option<bool> {
-    let ip: IpAddr = ip_str.trim().parse::<IpAddr>().ok()?.to_canonical();
-    if let Ok(guard) = DYNAMIC_BOT_IPS.read()
-        && let Some(nets) = guard.by_bot.get(bot_name)
-        && !nets.is_empty()
-    {
-        if nets.iter().any(|net| net.contains(&ip)) {
-            return Some(true);
-        }
-        // Also check catalog fallback before returning false/None in case of feed lag.
-        if fallback_ip_check(bot_name, ip) == Some(true) {
-            return Some(true);
-        }
-        return match address_policy(bot_name) {
-            AddressPolicy::Strict => Some(false),
-            AddressPolicy::Advisory => None,
-        };
+pub fn load_cache(path: &Path) -> std::io::Result<usize> {
+    let data = std::fs::read(path)?;
+    Ok(install_payload(serde_json::from_slice(&data)?))
+}
+pub fn save_cache(path: &Path) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
+    let payload = export_dynamic_bot_ips();
+    if payload.ranges.is_empty() {
+        return Ok(());
     }
-    fallback_ip_check(bot_name, ip)
+    use std::io::Write;
+    let mut file = std::fs::File::create_new(&tmp)?;
+    file.write_all(&serde_json::to_vec(&payload)?)?;
+    drop(file);
+    std::fs::rename(tmp, path)
+}
+
+/// Refuse the entire provider document if even one prefix is malformed.
+pub fn parse_prefixes_json(raw: &str) -> Vec<String> {
+    fn parse(raw: &str) -> Option<Vec<String>> {
+        if raw.len() > MAX_FEED_BYTES {
+            return None;
+        }
+        let data = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        let mut out = Vec::new();
+        for item in data.get("prefixes")?.as_array()? {
+            let (s, v4) = match (item.get("ipv4Prefix"), item.get("ipv6Prefix")) {
+                (Some(v), None) => (v.as_str()?, true),
+                (None, Some(v)) => (v.as_str()?, false),
+                _ => return None,
+            };
+            let net = s.parse::<IpNet>().ok()?;
+            if net.prefix_len() == 0 || net.addr().is_ipv4() != v4 || out.len() >= MAX_PREFIXES {
+                return None;
+            }
+            out.push(net.to_string());
+        }
+        Some(out)
+    }
+    parse(raw).unwrap_or_default()
+}
+
+pub fn verify_ai_crawler_ip(bot_name: &str, ip_str: &str) -> Option<bool> {
+    let ip = ip_str.trim().parse::<IpAddr>().ok()?.to_canonical();
+    let strict = address_policy(bot_name) == AddressPolicy::Strict;
+    if let Ok(table) = TABLE.read()
+        && let Some(feed) = table.0.get(bot_name)
+    {
+        return feed.verdict(ip, strict, chrono::Utc::now().timestamp());
+    }
+    // A bundled range may corroborate a claim while offline, never disprove it.
+    fallback_ip_check(bot_name, ip).filter(|v| *v)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn verifies_official_and_flags_spoofed_ai_crawler_ips() {
+    fn no_strict_negatives_without_fresh_data() {
+        assert_eq!(verify_ai_crawler_ip("GPTBot", "198.51.100.7"), None);
         assert_eq!(
             verify_ai_crawler_ip("ClaudeBot", "160.79.104.12"),
             Some(true)
         );
-        assert_eq!(verify_ai_crawler_ip("ClaudeBot", "203.0.113.5"), None);
-        assert_eq!(verify_ai_crawler_ip("GPTBot", "20.171.206.42"), Some(true));
-        assert_eq!(verify_ai_crawler_ip("GPTBot", "198.51.100.7"), Some(false));
-        assert_eq!(verify_ai_crawler_ip("CCBot", "198.51.100.7"), None);
+        let feed = Feed::parse(&["192.0.2.0/24".into()], 100).unwrap();
+        let ip = "198.51.100.7".parse().unwrap();
+        assert_eq!(feed.verdict(ip, true, 101), Some(false));
+        assert_eq!(feed.verdict(ip, false, 101), None);
+        assert_eq!(feed.verdict(ip, true, 100 + MAX_AGE_SECS), None);
+        assert_eq!(
+            feed.verdict("192.0.2.1".parse().unwrap(), true, 101),
+            Some(true)
+        );
+    }
+    #[test]
+    fn partial_refresh_does_not_erase_or_refresh_failed_provider() {
+        let mut table = Table::default();
+        let payload = |ts| BotIpFeedPayload {
+            updated_ts: Some(ts),
+            ranges: HashMap::from([
+                ("A".into(), vec!["192.0.2.0/24".into()]),
+                ("B".into(), vec!["2001:db8::/32".into()]),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(table.merge(payload(100), 100), 2);
+        let mut partial = payload(200);
+        partial.ranges.get_mut("A").unwrap().push("invalid".into());
+        assert_eq!(table.merge(partial, 200), 1);
+        table.merge(payload(50), 201);
+        table.merge(BotIpFeedPayload::default(), 202);
+        assert_eq!(table.0["A"].fetched, 100);
+        assert_eq!(table.0["B"].fetched, 200);
+        assert!(
+            parse_prefixes_json(r#"{"prefixes":[{"ipv4Prefix":"192.0.2.0/24"},{}]}"#).is_empty()
+        );
     }
 }

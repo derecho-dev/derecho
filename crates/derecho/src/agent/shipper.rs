@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const SALT_REFRESH_TTL: Duration = Duration::from_secs(300);
-const BOT_IP_REFRESH_TTL: Duration = Duration::from_secs(86_400);
+const BOT_IP_REFRESH_TTL: Duration = Duration::from_secs(1800);
 const CATALOG_REFRESH_TTL: Duration = Duration::from_secs(3_600);
 const SITES_REFRESH_TTL: Duration = Duration::from_secs(60);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
@@ -23,6 +23,7 @@ pub struct HubShipper {
     batch_size: usize,
     last_synced: Mutex<HashMap<(String, i32), Instant>>,
     next_bot_ip_sync: Mutex<Option<Instant>>,
+    ip_cache: std::path::PathBuf,
     next_catalog_sync: Mutex<Option<Instant>>,
     next_sites_sync: Mutex<Option<Instant>>,
     last_contact: Mutex<Option<Instant>>,
@@ -34,7 +35,10 @@ impl HubShipper {
             .timeout(Duration::from_secs(15))
             .user_agent(format!("derecho-agent/{}", env!("CARGO_PKG_VERSION")))
             .build()?;
+        let ip_cache = cfg.spool_path.with_extension("bot-ips.json");
+        let _ = derecho_core::botip::load_cache(&ip_cache);
         Ok(Self {
+            ip_cache,
             client,
             hub_url: cfg.hub_url.trim_end_matches('/').to_string(),
             token: cfg.token.clone(),
@@ -87,8 +91,7 @@ impl HubShipper {
         Ok(())
     }
 
-    /// Fetch official AI crawler IP ranges from the hub once per day and update the local
-    /// `DYNAMIC_BOT_IPS` table (no-op if hub hasn't synced any dynamic feeds yet).
+    /// Refresh crawler IP ranges from the hub, keeping valid feeds on partial failure.
     pub async fn sync_bot_ips(&self) -> anyhow::Result<()> {
         {
             let guard = self
@@ -108,9 +111,10 @@ impl HubShipper {
         }
         let resp = req.send().await?.error_for_status()?;
         let body: derecho_core::botip::BotIpFeedPayload = resp.json().await?;
-        let next_deadline = if !body.ranges.is_empty() {
-            let ts = body.updated_ts.unwrap_or_else(|| Utc::now().timestamp());
-            derecho_core::botip::update_dynamic_bot_ips(body.ranges, ts);
+        let next_deadline = if derecho_core::botip::install_payload(body) > 0 {
+            if let Err(e) = derecho_core::botip::save_cache(&self.ip_cache) {
+                tracing::warn!(error=%e,"cannot cache bot ranges");
+            }
             Instant::now() + BOT_IP_REFRESH_TTL
         } else {
             // Back off for 5 minutes when hub has no dynamic ranges yet (e.g. air-gapped or boot)
@@ -242,6 +246,9 @@ impl HubShipper {
         mut sources: Vec<derecho_core::delivery::Source>,
     ) -> anyhow::Result<()> {
         let mut health = spool.health()?;
+        let (feeds, _, oldest) = derecho_core::botip::dynamic_bot_ip_stats();
+        health.fresh_address_feeds = Some(feeds);
+        health.oldest_feed_ts = oldest;
         sources.sort_by_key(|s| (!s.stalled && !s.unreadable, !s.large));
         health.omitted_sources = sources
             .len()

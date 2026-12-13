@@ -12,7 +12,7 @@
     "./netlify": "./src/netlify.js"
   },
   "scripts": {
-    "test": "node test/parity.test.mjs"
+    "test": "node test/parity.test.mjs && node test/bot-ips.test.mjs"
   },
   "files": [
     "src/",

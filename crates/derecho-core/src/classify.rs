@@ -169,6 +169,89 @@ pub fn sanitize_ua_products(products: Vec<String>) -> Option<Vec<String>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Collectors before 0.7 could turn a bundled fallback miss into a strict
+/// negative. They sent no feed provenance and we cannot recheck the IP.
+pub fn normalize_legacy_address(ev: &mut IngestEvent, version: &str) {
+    if !(ev.address_check == Some(AddressCheck::OutOfRange)
+        || ev.basis == Some(ClassificationBasis::Impersonated)
+        || ev.bot_verified == Some(false))
+    {
+        return;
+    }
+    let old = version
+        .trim_start_matches('v')
+        .strip_prefix("0.")
+        .and_then(|v| v.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|minor| minor < 7);
+    if !old {
+        return;
+    }
+    ev.bot_verified = None;
+    ev.address_check = Some(AddressCheck::NoRange);
+    let name = ev.bot_name.as_deref().unwrap_or_default();
+    let name = name.strip_prefix("Impersonating ").unwrap_or(name);
+    if let Some(agent) = lookup_agent(name) {
+        ev.traffic_kind = agent.traffic_kind();
+        ev.agent_id = Some(agent.id);
+        ev.bot_name = Some(agent.name);
+        ev.basis = Some(ClassificationBasis::Declared);
+    } else if ev.basis == Some(ClassificationBasis::Impersonated)
+        || name != ev.bot_name.as_deref().unwrap_or_default()
+    {
+        ev.bot_name = Some(name.to_owned());
+        ev.basis = Some(ClassificationBasis::Pattern);
+        ev.traffic_kind = TrafficKind::Bot;
+    }
+}
+
+/// Bind evidence to trusted site configuration, never to a domain learned from
+/// this request. Call after computing batch identity, before admission.
+pub fn bind_signature(ev: &mut IngestEvent, domains: &[String]) {
+    ev.signature_reason = None;
+    // A collector cannot assert that a signature was checked on the hub.
+    if ev.basis == Some(ClassificationBasis::Signed)
+        || ev.signature == Some(SignatureStatus::Verified)
+    {
+        ev.address_check = None;
+        ev.basis = Some(ClassificationBasis::UnverifiedSignature);
+        ev.signature = Some(SignatureStatus::Unverified);
+        ev.bot_verified = None;
+        ev.agent_id = None;
+        ev.bot_name = None;
+        ev.traffic_kind = TrafficKind::Bot;
+        ev.catalog_version = None;
+    }
+    let Some(se) = ev.signature_evidence.as_ref() else {
+        return;
+    };
+    let allowed = se.authority.as_deref().is_some_and(|authority| {
+        let host = authority.trim();
+        let bare = host
+            .rsplit_once(':')
+            .filter(|(_, port)| port.parse::<u16>().is_ok())
+            .map_or(host, |(name, _)| name);
+        domains.iter().any(|d| {
+            !d.is_empty() && (host.eq_ignore_ascii_case(d) || bare.eq_ignore_ascii_case(d))
+        })
+    });
+    if !allowed {
+        ev.signer = se
+            .signature_agent
+            .as_deref()
+            .and_then(|s| crate::webbotauth::extract_agent_host(s, None));
+        ev.signature = Some(SignatureStatus::Unverified);
+        ev.signature_reason = Some(
+            if domains.is_empty() {
+                "authority_unconfigured"
+            } else {
+                "authority_mismatch"
+            }
+            .into(),
+        );
+        ev.signature_evidence = None;
+    }
+}
+
 /// Apply hub catalog authority to an incoming event at ingest.
 /// - Re-evaluates `ua_products` against the hub's active catalog when the event came from a
 ///   collector with an older (or absent) `catalog_version`, so stale collectors still yield the
@@ -208,10 +291,22 @@ pub fn apply_hub_authority(ev: &mut IngestEvent) {
                 agent_name,
             } => {
                 // Rung 1: verified signature outranks UA and datacenter rules.
-                ev.traffic_kind = TrafficKind::AiCrawler;
+                let Some(entry) = lookup_agent(&agent_id) else {
+                    ev.traffic_kind = TrafficKind::Bot;
+                    ev.signature = Some(SignatureStatus::Unverified);
+                    ev.signature_reason = Some("catalog_changed".into());
+                    ev.basis = Some(ClassificationBasis::UnverifiedSignature);
+                    return;
+                };
+                if ev.agent_id.as_deref() != Some(agent_id.as_str()) {
+                    ev.address_check = None;
+                }
+                ev.traffic_kind = entry.traffic_kind();
                 ev.agent_id = Some(agent_id);
                 ev.bot_name = Some(agent_name);
-                ev.bot_verified = Some(true);
+                // bot_verified is the legacy IP flag. A signature is independent.
+                ev.bot_verified = (ev.address_check == Some(AddressCheck::InRange)).then_some(true);
+                ev.signature_reason = None;
                 ev.ai_referral = None;
                 ev.basis = Some(ClassificationBasis::Signed);
                 ev.signer = Some(signer_host);
@@ -219,19 +314,30 @@ pub fn apply_hub_authority(ev: &mut IngestEvent) {
                 ev.catalog_version = Some(hub_ver);
                 return;
             }
-            VerificationOutcome::Invalid { signer_host, .. } => {
+            VerificationOutcome::Invalid {
+                signer_host,
+                reason,
+            } => {
+                ev.signature_reason = Some(reason.into());
+                unverified_sig_host = Some(signer_host.clone());
                 // Invalid signature attributes nothing; record status and continue from rung 2.
                 ev.signer = signer_host;
                 ev.signature = Some(SignatureStatus::Invalid);
             }
-            VerificationOutcome::Unverified { signer_host, .. } => {
+            VerificationOutcome::Unverified {
+                signer_host,
+                reason,
+            } => {
+                ev.signature_reason = Some(reason.into());
                 ev.signer = signer_host.clone();
                 ev.signature = Some(SignatureStatus::Unverified);
                 unverified_sig_host = Some(signer_host);
             }
         }
-    } else if ev.signature == Some(SignatureStatus::Unverified)
-        && ev.basis != Some(ClassificationBasis::Signed)
+    } else if matches!(
+        ev.signature,
+        Some(SignatureStatus::Unverified | SignatureStatus::Invalid)
+    ) && ev.basis != Some(ClassificationBasis::Signed)
     {
         // Collector hit the 4 KB cap and pre-marked the signature Unverified.
         unverified_sig_host = Some(ev.signer.clone());
@@ -337,18 +443,28 @@ pub fn apply_hub_authority(ev: &mut IngestEvent) {
                 let strict = entry
                     .as_ref()
                     .is_some_and(|e| e.address_policy == AddressPolicy::Strict);
-                match ev.bot_verified {
-                    Some(true) => {
+                // Versionless edge products may have no matching ua_products.
+                // The explicit check still applies to the named agent.
+                let checked = ev.address_check.unwrap_or(match ev.bot_verified {
+                    Some(true) => AddressCheck::InRange,
+                    Some(false) => AddressCheck::OutOfRange,
+                    None => AddressCheck::NoRange,
+                });
+                match checked {
+                    AddressCheck::InRange => {
+                        ev.bot_verified = Some(true);
                         ev.address_check = Some(AddressCheck::InRange);
                         ev.basis = Some(ClassificationBasis::AddressVerified);
                     }
-                    Some(false) if strict || entry.is_none() => {
+                    AddressCheck::OutOfRange if strict || entry.is_none() => {
+                        ev.bot_verified = Some(false);
                         ev.address_check = Some(AddressCheck::OutOfRange);
                         ev.traffic_kind = TrafficKind::Bot;
                         ev.bot_name = Some(format!("Impersonating {raw_name}"));
                         ev.basis = Some(ClassificationBasis::Impersonated);
                     }
                     _ => {
+                        ev.bot_verified = None;
                         ev.address_check = Some(AddressCheck::NoRange);
                         ev.basis = Some(ClassificationBasis::Declared);
                     }
@@ -383,6 +499,9 @@ pub fn apply_hub_authority(ev: &mut IngestEvent) {
         ev.ai_referral = None;
         ev.basis = Some(ClassificationBasis::UnverifiedSignature);
         ev.bot_name = Some(match host_opt {
+            _ if ev.signature == Some(SignatureStatus::Invalid) => {
+                "Failed request signature".into()
+            }
             Some(h) if crate::agents::lookup_by_signer(&h).is_some() => {
                 format!("Unverified signed agent ({h})")
             }
@@ -645,6 +764,94 @@ pub fn normalize_path(raw_uri: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versionless_edge_claims_preserve_address_verdicts() {
+        for (name, check, expected) in [
+            (
+                "GoogleOther",
+                AddressCheck::InRange,
+                ClassificationBasis::AddressVerified,
+            ),
+            (
+                "GPTBot",
+                AddressCheck::OutOfRange,
+                ClassificationBasis::Impersonated,
+            ),
+            (
+                "GPTBot",
+                AddressCheck::NoRange,
+                ClassificationBasis::Declared,
+            ),
+        ] {
+            let mut ev = IngestEvent {
+                traffic_kind: TrafficKind::AiCrawler,
+                bot_name: Some(name.into()),
+                ua_products: Some(vec!["Mozilla".into()]),
+                address_check: Some(check),
+                ..Default::default()
+            };
+            apply_hub_authority(&mut ev);
+            assert_eq!(ev.address_check, Some(check));
+            assert_eq!(ev.basis, Some(expected));
+            assert_eq!(
+                ev.traffic_kind == TrafficKind::Bot,
+                expected == ClassificationBasis::Impersonated
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_misses_from_old_agents_are_not_proof_of_impersonation() {
+        let mut ev = IngestEvent {
+            traffic_kind: TrafficKind::Bot,
+            bot_name: Some("Impersonating GPTBot".into()),
+            basis: Some(ClassificationBasis::Impersonated),
+            bot_verified: Some(false),
+            address_check: Some(AddressCheck::OutOfRange),
+            ..Default::default()
+        };
+        normalize_legacy_address(&mut ev, "0.7.0");
+        assert_eq!(ev.basis, Some(ClassificationBasis::Impersonated));
+        normalize_legacy_address(&mut ev, "0.6.0");
+        assert_eq!(ev.basis, Some(ClassificationBasis::Declared));
+        assert_eq!(ev.bot_name.as_deref(), Some("GPTBot"));
+        assert_eq!(ev.traffic_kind, TrafficKind::AiCrawler);
+        assert_eq!(ev.address_check, Some(AddressCheck::NoRange));
+    }
+
+    #[test]
+    fn site_authority_and_failed_signatures_never_create_people() {
+        for (host, allowed) in [
+            ("Example.org:443", true),
+            ("other.example.org", false),
+            ("example.org.bad", false),
+            ("", false),
+        ] {
+            let mut ev = IngestEvent {
+                traffic_kind: TrafficKind::Human,
+                signature_evidence: Some(crate::wire::SignatureEvidence {
+                    signature: "bad".into(),
+                    signature_input: "bad".into(),
+                    signature_agent: Some("https://chatgpt.com".into()),
+                    authority: Some(host.into()),
+                    method: None,
+                    scheme: None,
+                    target_uri: None,
+                }),
+                ..Default::default()
+            };
+            bind_signature(&mut ev, &["example.org".into()]);
+            assert_eq!(ev.signature_evidence.is_some(), allowed);
+            apply_hub_authority(&mut ev);
+            assert_eq!(ev.traffic_kind, TrafficKind::Bot);
+            assert_ne!(ev.signature, Some(SignatureStatus::Verified));
+            assert!(ev.signature_evidence.is_none());
+            if !allowed {
+                assert_eq!(ev.signature_reason.as_deref(), Some("authority_mismatch"));
+            }
+        }
+    }
 
     #[test]
     fn classifies_ai_crawlers() {
