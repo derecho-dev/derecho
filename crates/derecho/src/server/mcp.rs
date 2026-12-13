@@ -131,7 +131,7 @@ pub async fn handle_mcp(
                     },
                     {
                         "name": "get_agents",
-                        "description": "List connected derecho agent nodes, versions, spool depth, and event totals.",
+                        "description": "List fleet agents, contact and last accepted delivery times, queue and event totals. Optional health is the latest agent sample, including numbered logs and lifetime loss and fallback counts. Check health_received_ts before interpreting it.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {}

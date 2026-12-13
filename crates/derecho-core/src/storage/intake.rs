@@ -1,5 +1,6 @@
 //! The acknowledgement boundary is the SQLite inbox commit. Analytics
 //! transactions consume its rows only as the sliding window emits them.
+use super::collection::{Poll, source_key};
 use super::writer::{WriterHandle, WriterMsg};
 use crate::classify::apply_hub_authority;
 use crate::wire::{BatchPayload, IngestEvent};
@@ -27,6 +28,7 @@ pub enum Origin {
         source: [u8; 32],
         inode: u64,
         offset: u64,
+        poll: Option<Poll>,
     },
 }
 
@@ -74,8 +76,13 @@ impl Origin {
     }
 
     pub fn log(path: &str, inode: u64, offset: u64) -> Self {
+        Self::log_poll(path, inode, offset, None)
+    }
+
+    pub fn log_poll(path: &str, inode: u64, offset: u64, poll: Option<Poll>) -> Self {
         Self::Log {
-            source: hash(path.as_bytes()),
+            poll,
+            source: source_key(path),
             inode,
             offset,
         }
@@ -85,7 +92,7 @@ impl Origin {
 pub fn checkpoint(conn: &Connection, path: &str) -> rusqlite::Result<Option<(u64, u64)>> {
     conn.query_row(
         "SELECT inode,offset FROM log_checkpoints WHERE source=?1",
-        [hash(path.as_bytes())],
+        [source_key(path)],
         |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
     )
     .optional()
@@ -156,7 +163,11 @@ pub(super) fn stage(
             source,
             inode,
             offset,
+            poll,
         } => {
+            if let Some(poll) = poll {
+                poll.record(conn, &source)?;
+            }
             conn.execute(
                 "INSERT OR REPLACE INTO log_checkpoints VALUES (?1,?2,?3)",
                 params![source, inode as i64, offset as i64],

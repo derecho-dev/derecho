@@ -6,6 +6,7 @@ pub mod classify;
 pub mod client;
 pub mod config;
 pub mod dedup;
+pub mod delivery;
 pub mod geo;
 pub mod hash;
 pub mod logparse;

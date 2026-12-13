@@ -1,7 +1,30 @@
+use derecho_core::delivery::{Delivery, Health};
+use derecho_core::storage::collection::{self, Poll};
 use derecho_core::wire::IngestEvent;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::Mutex;
+
+/// Queue delay uses insertion time, never the timestamp in a replayed log.
+/// Rows queued before the upgrade have unknown insertion time.
+pub(crate) fn read_delivery(db: &Connection) -> rusqlite::Result<Delivery> {
+    db.query_row(
+        "SELECT d.last_ack_ts,d.fallback_total,s.queued_ts,
+        CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.ts') END
+        FROM delivery_state d LEFT JOIN spool s ON s.id=(
+            SELECT id FROM spool WHERE id NOT IN quarantined ORDER BY id LIMIT 1
+        ) WHERE d.id=1",
+        [],
+        |r| {
+            Ok(Delivery {
+                last_ack_ts: r.get(0)?,
+                fallback_events_total: r.get(1)?,
+                oldest_queued_ts: r.get(2)?,
+                head_event_ts: r.get::<_, i64>(3).ok(),
+            })
+        },
+    )
+}
 
 pub struct Shipment {
     pub batch_id: Option<u64>,
@@ -59,6 +82,21 @@ impl LocalSpool {
                  offset INTEGER NOT NULL
              );",
         )?;
+        conn.execute_batch(collection::SCHEMA)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS delivery_state (
+            id INTEGER PRIMARY KEY CHECK (id=1), last_ack_ts INTEGER,
+            fallback_total INTEGER NOT NULL DEFAULT 0);
+            INSERT OR IGNORE INTO delivery_state(id) VALUES (1);",
+        )?;
+        if !tx
+            .prepare("SELECT 1 FROM pragma_table_info('spool') WHERE name='queued_ts'")?
+            .exists([])?
+        {
+            tx.execute_batch("ALTER TABLE spool ADD COLUMN queued_ts INTEGER")?;
+        }
+        tx.commit()?;
         Ok(Self {
             conn: Mutex::new(conn),
             max_bytes: max_mb.max(1) * 1024 * 1024,
@@ -66,7 +104,15 @@ impl LocalSpool {
     }
 
     pub fn push_events(&self, events: &[IngestEvent]) -> rusqlite::Result<usize> {
-        self.persist(events, None)
+        self.persist(events, None, 0)
+    }
+
+    pub(super) fn push_beacons(
+        &self,
+        events: &[IngestEvent],
+        fallback: u64,
+    ) -> rusqlite::Result<usize> {
+        self.persist(events, None, fallback)
     }
 
     /// Advance the cursor only with its corresponding rows, including
@@ -78,20 +124,43 @@ impl LocalSpool {
         inode: u64,
         offset: u64,
     ) -> rusqlite::Result<usize> {
-        self.persist(events, Some((path, inode, offset)))
+        self.persist(events, Some((path, inode, offset, None)), 0)
+    }
+
+    pub fn push_observed_poll(
+        &self,
+        events: &[IngestEvent],
+        path: &str,
+        next: &super::tailer::TailState,
+    ) -> rusqlite::Result<usize> {
+        self.persist(
+            events,
+            Some((path, next.cursor.inode, next.cursor.offset, Some(next.poll))),
+            next.poll.fallback_events,
+        )
     }
 
     fn persist(
         &self,
         events: &[IngestEvent],
-        checkpoint: Option<(&str, u64, u64)>,
+        checkpoint: Option<(&str, u64, u64, Option<Poll>)>,
+        fallback: u64,
     ) -> rusqlite::Result<usize> {
         if events.is_empty() && checkpoint.is_none() {
             return Ok(0);
         }
         let mut conn = self.conn.lock().expect("spool lock poisoned");
         let tx = conn.transaction()?;
-        if let Some((path, inode, offset)) = checkpoint {
+        if fallback > 0 {
+            tx.execute(
+                "UPDATE delivery_state SET fallback_total=fallback_total+?1 WHERE id=1",
+                [fallback],
+            )?;
+        }
+        if let Some((path, inode, offset, poll)) = checkpoint {
+            if let Some(poll) = poll {
+                poll.record(&tx, &collection::source_key(path))?;
+            }
             Self::write_checkpoint(&tx, path, inode, offset)?;
         }
         if events.is_empty() {
@@ -99,8 +168,9 @@ impl LocalSpool {
             return Ok(0);
         }
         {
-            let mut stmt =
-                tx.prepare_cached("INSERT INTO spool (bytes, payload) VALUES (?1, ?2)")?;
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO spool (bytes, payload, queued_ts) VALUES (?1, ?2, unixepoch())",
+            )?;
             for ev in events {
                 let json = serde_json::to_string(ev)
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -264,8 +334,35 @@ impl LocalSpool {
             [max_id],
         )?;
         tx.execute("DELETE FROM shipment WHERE max_id=?1", [max_id])?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE delivery_state SET last_ack_ts=unixepoch() WHERE id=1",
+                [],
+            )?;
+        }
         tx.commit()?;
         Ok(n)
+    }
+
+    pub fn health(&self) -> rusqlite::Result<Health> {
+        let conn = self.conn.lock().expect("spool lock poisoned");
+        let tx = conn.unchecked_transaction()?;
+        let delivery = read_delivery(&tx)?;
+        tx.query_row(
+            "SELECT COUNT(*), (SELECT COUNT(*) FROM quarantined),
+            (SELECT evictions FROM spool_losses WHERE id=1) FROM spool WHERE id NOT IN quarantined",
+            [],
+            |r| {
+                Ok(Health {
+                    pending: r.get(0)?,
+                    quarantined: r.get(1)?,
+                    evicted_total: r.get(2)?,
+                    sampled_ts: chrono::Utc::now().timestamp(),
+                    delivery,
+                    ..Default::default()
+                })
+            },
+        )
     }
 
     pub fn depth(&self) -> rusqlite::Result<u64> {

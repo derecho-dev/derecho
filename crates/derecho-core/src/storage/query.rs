@@ -118,6 +118,12 @@ pub struct AgentStatus {
     pub last_seen_ts: i64,
     pub version: String,
     pub spool_depth: i64,
+    #[serde(default)]
+    pub last_delivery_ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::delivery::Health>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_received_ts: Option<i64>,
     pub events_total: i64,
 }
 
@@ -854,18 +860,30 @@ pub fn query_geo(
 }
 
 pub fn query_agents(conn: &Connection) -> rusqlite::Result<Vec<AgentStatus>> {
-    let mut stmt = conn.prepare(
-        "SELECT agent_id, last_seen_ts, version, spool_depth, events_total
-         FROM agents
-         ORDER BY last_seen_ts DESC",
-    )?;
+    // Read-only status must also work against pre-health databases.
+    let has_health = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_health'")?
+        .exists([])?;
+    let mut stmt = conn.prepare(if has_health {
+        "SELECT a.agent_id,a.last_seen_ts,a.version,a.spool_depth,a.events_total,
+            (SELECT MAX(last_seen_ts) FROM agent_sites WHERE agent_id=a.agent_id),h.report,h.received_ts
+         FROM agents a LEFT JOIN agent_health h ON h.agent_id=a.agent_id ORDER BY a.last_seen_ts DESC"
+    } else {
+        "SELECT a.agent_id,a.last_seen_ts,a.version,a.spool_depth,a.events_total,
+            (SELECT MAX(last_seen_ts) FROM agent_sites WHERE agent_id=a.agent_id),NULL,NULL
+         FROM agents a ORDER BY a.last_seen_ts DESC"
+    })?;
     let rows = stmt.query_map([], |r| {
+        let report: Option<String> = r.get(6)?;
         Ok(AgentStatus {
             agent_id: r.get(0)?,
             last_seen_ts: r.get(1)?,
             version: r.get(2)?,
             spool_depth: r.get(3)?,
             events_total: r.get(4)?,
+            last_delivery_ts: r.get(5)?,
+            health: report.and_then(|s| serde_json::from_str(&s).ok()),
+            health_received_ts: r.get(7)?,
         })
     })?;
     rows.collect()
@@ -876,7 +894,7 @@ pub fn query_agents_for_site(
     site_id: &str,
 ) -> rusqlite::Result<Vec<AgentStatus>> {
     let mut stmt = conn.prepare(
-        "SELECT a.agent_id, a.last_seen_ts, a.version, a.spool_depth, s.events_total
+        "SELECT a.agent_id, a.last_seen_ts, a.version, a.spool_depth, s.events_total, s.last_seen_ts
          FROM agent_sites s
          JOIN agents a ON a.agent_id = s.agent_id
          WHERE s.site_id = ?1
@@ -889,6 +907,9 @@ pub fn query_agents_for_site(
             version: r.get(2)?,
             spool_depth: r.get(3)?,
             events_total: r.get(4)?,
+            last_delivery_ts: r.get(5)?,
+            health: None,
+            health_received_ts: None,
         })
     })?;
     rows.collect()
@@ -2493,6 +2514,12 @@ pub struct AgentHealthRow {
     pub last_seen_ts: i64,
     pub version: String,
     pub spool_depth: i64,
+    #[serde(default)]
+    pub last_delivery_ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::delivery::Health>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_received_ts: Option<i64>,
     pub events_total: i64,
     pub sites: Vec<String>,
 }
@@ -2531,6 +2558,9 @@ pub fn query_agents_with_sites(conn: &Connection) -> rusqlite::Result<Vec<AgentH
                 last_seen_ts: a.last_seen_ts,
                 version: a.version,
                 spool_depth: a.spool_depth,
+                last_delivery_ts: a.last_delivery_ts,
+                health: a.health,
+                health_received_ts: a.health_received_ts,
                 events_total: a.events_total,
                 sites,
             }

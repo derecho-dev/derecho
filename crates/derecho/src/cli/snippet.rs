@@ -171,8 +171,14 @@ handle /_d {{
 }}"#
             ))
         }
-        "logrotate" => Ok(r#"# Drop into /etc/logrotate.d/derecho if logging outside /var/log/nginx/*.log:
+        "logrotate" => Ok(r#"# Forge example for /etc/logrotate.d/derecho. Avoid overlapping rules.
+# Adjust the path and su user/group together. The rotation user needs
+# read/write access to each active log and write/search access to its directory.
+# copytruncate keeps the inode but can lose writes between copy and truncate.
+# Prefer rename and reopen when the web server supports it.
+# Dry run: sudo logrotate -d /etc/logrotate.d/derecho
 /home/forge/.derecho/*-access.log {
+    su forge forge
     weekly
     rotate 2
     compress
@@ -268,6 +274,14 @@ export const config = {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn forge_rotation_runs_as_the_log_owner() {
+        let rule = render_snippet("logrotate", Path::new("unused")).unwrap();
+        assert!(rule.contains("/home/forge/.derecho/*-access.log {\n    su forge forge\n"));
+        assert!(rule.contains("copytruncate"));
+        assert!(rule.contains("read/write access"));
+    }
 
     fn write_tmp_cfg(name: &str, cfg: &Config) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

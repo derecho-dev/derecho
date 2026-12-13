@@ -217,15 +217,69 @@ impl HubShipper {
         Ok(Some(sites))
     }
 
+    async fn post(&self, json: &[u8]) -> anyhow::Result<reqwest::Response> {
+        let compressed = zstd::encode_all(json, 3)?;
+
+        let url = format!("{}/ingest/v1/batch", self.hub_url);
+        let mut req = self
+            .client
+            .post(&url)
+            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_ENCODING, "zstd")
+            .body(compressed);
+        if !self.token.is_empty() {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", self.token));
+        }
+
+        Ok(req.send().await?)
+    }
+
+    /// Send a separate empty heartbeat. Diagnostics never change the size
+    /// or contents of a pinned shipment, even across an agent upgrade.
+    pub(super) async fn heartbeat(
+        &self,
+        spool: &LocalSpool,
+        mut sources: Vec<derecho_core::delivery::Source>,
+    ) -> anyhow::Result<()> {
+        let mut health = spool.health()?;
+        sources.sort_by_key(|s| (!s.stalled && !s.unreadable, !s.large));
+        health.omitted_sources = sources
+            .len()
+            .saturating_sub(derecho_core::delivery::SOURCE_LIMIT);
+        sources.truncate(derecho_core::delivery::SOURCE_LIMIT);
+        health.sources = sources;
+        let payload = serde_json::json!({
+            "agent_id":self.agent_id, "version":env!("CARGO_PKG_VERSION"),
+            "events":[], "spool_depth":health.pending, "health":health
+        });
+        let resp = self
+            .post(&serde_json::to_vec(&payload)?)
+            .await?
+            .error_for_status()?;
+        let _: BatchAck = resp.json().await?;
+        Ok(())
+    }
+
+    pub(super) async fn ship_events(&self, spool: &LocalSpool) -> anyhow::Result<usize> {
+        self.ship(spool, false).await
+    }
+
     /// Drain one batch from `spool`, zstd-compress it, and ship to `derecho server`.
     /// When `spool` is empty, sends a lightweight keepalive heartbeat every `HEARTBEAT_INTERVAL`
     /// (and once on startup) so Fleet Health can distinguish quiet agents from offline ones.
     /// Returns the number of accepted events.
     pub async fn ship_once(&self, spool: &LocalSpool) -> anyhow::Result<usize> {
+        self.ship(spool, true).await
+    }
+
+    async fn ship(&self, spool: &LocalSpool, allow_idle: bool) -> anyhow::Result<usize> {
         let shipment = spool.claim_batch(self.batch_size)?;
         let rows = shipment.rows;
         let smaller = (rows.len() > 1).then(|| rows[rows.len() / 2 - 1].0);
         let (max_id, events, spool_depth) = if rows.is_empty() {
+            if !allow_idle {
+                return Ok(0);
+            }
             let needs_heartbeat = {
                 let guard = self.last_contact.lock().expect("heartbeat lock poisoned");
                 guard.is_none_or(|ts| ts.elapsed() >= HEARTBEAT_INTERVAL)
@@ -248,20 +302,8 @@ impl HubShipper {
             events,
         };
         let json = serde_json::to_vec(&payload)?;
-        let compressed = zstd::encode_all(&json[..], 3)?;
+        let resp = self.post(&json).await?;
 
-        let url = format!("{}/ingest/v1/batch", self.hub_url);
-        let mut req = self
-            .client
-            .post(&url)
-            .header(CONTENT_TYPE, "application/json")
-            .header(CONTENT_ENCODING, "zstd")
-            .body(compressed);
-        if !self.token.is_empty() {
-            req = req.header(AUTHORIZATION, format!("Bearer {}", self.token));
-        }
-
-        let resp = req.send().await?;
         if resp.status() == reqwest::StatusCode::CONFLICT
             && let (Some(id), Some(nonce)) = (max_id, payload.batch_id)
         {

@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "derecho"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "askama",
@@ -484,6 +484,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -499,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "derecho-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",

@@ -220,6 +220,8 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
     assert_eq!(report.agents.len(), 1);
     assert_eq!(report.agents[0].agent_id, "e2e-web-01");
     assert_eq!(report.agents[0].events_total, 3);
+    assert!(report.agents[0].last_delivery_ts.is_some());
+    assert!(report.agents[0].health.is_none());
 
     // 7. Verify collector script (<2 KB raw / ~1 KB gzip), pixel, and embedded HTML dashboard.
     let script = client.get(format!("{base_url}/d.js")).send().await.unwrap();
@@ -299,6 +301,7 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
     assert!(ov_html.contains("canvas class=\"sparkline\""));
     assert!(ov_html.contains("Fleet health"));
     assert!(ov_html.contains("e2e-web-01"));
+    assert!(ov_html.contains("Last delivery"));
 
     // 8. Verify v0.2 recent-hits, multi-site summary, and built-in MCP JSON-RPC endpoint.
     let recent: Vec<derecho_core::storage::query::RecentEvent> = client
@@ -479,7 +482,19 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
         .await
         .unwrap();
     assert!(agents.iter().any(|a| a.agent_id == "e2e-idle-02"));
+    let fleet = agents.iter().find(|a| a.agent_id == "e2e-web-01").unwrap();
+    assert_eq!(fleet.health.as_ref().unwrap().sources[0].number, 1);
+    assert!(fleet.last_delivery_ts.is_some());
+    assert!(
+        agents
+            .iter()
+            .find(|a| a.agent_id == "e2e-idle-02")
+            .unwrap()
+            .last_delivery_ts
+            .is_none()
+    );
     assert!(ov_html.contains("e2e-web-01"));
+    assert!(ov_html.contains("Last delivery"));
 
     // Verify local on-box agent HTTP listener (first-party /_d.js + /_d) spools & ships to hub.
     let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -61,6 +61,9 @@ struct FleetAgentView {
     spool_depth: i64,
     last_seen_ts: i64,
     sites_csv: String,
+    delivery_ts: Option<i64>,
+    health_note: String,
+    attention: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +172,14 @@ struct DashboardTemplate {
 }
 
 impl DashboardTemplate {
+    fn overdue_agent(&self) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        self.report.agents.iter().any(|agent| {
+            !derecho_core::wire::is_edge_agent(&agent.agent_id, &agent.version)
+                && now.saturating_sub(agent.last_seen_ts) > 600
+        })
+    }
+
     fn referral_share(&self) -> String {
         let views = self.report.overview.pageviews;
         if views == 0 {
@@ -815,6 +826,7 @@ async fn render_overview(
 
     let mut offline_agents: Vec<String> = Vec::new();
     let mut stale_agents: Vec<String> = Vec::new();
+    let mut attention_agents = Vec::new();
     let mut spool_agents: Vec<String> = Vec::new();
     let mut mismatch_agents: Vec<String> = Vec::new();
     let mut missing_agents: Vec<String> = Vec::new();
@@ -841,7 +853,18 @@ async fn render_overview(
         if !edge && a.spool_depth > 0 {
             spool_agents.push(format!("{} ({})", a.agent_id, a.spool_depth));
         }
+        let (attention, health_note) = if edge {
+            (false, String::new())
+        } else {
+            derecho_core::delivery::notice(a.health.as_ref(), a.health_received_ts, to_ts)
+        };
+        if attention {
+            attention_agents.push(a.agent_id.clone());
+        }
         agents_view.push(FleetAgentView {
+            attention,
+            health_note,
+            delivery_ts: a.last_delivery_ts,
             agent_id: a.agent_id.clone(),
             status: status.to_string(),
             status_class: status_class.to_string(),
@@ -868,6 +891,9 @@ async fn render_overview(
             missing_agents.push(expected.clone());
             agents_view.push(FleetAgentView {
                 agent_id: expected.clone(),
+                delivery_ts: None,
+                health_note: String::new(),
+                attention: false,
                 status: "missing".to_string(),
                 status_class: "err".to_string(),
                 version: "—".to_string(),
@@ -1090,6 +1116,9 @@ async fn render_overview(
     }
     if !stale_agents.is_empty() {
         agent_issues.push(format!("stale (>10m): {}", stale_agents.join(", ")));
+    }
+    if !attention_agents.is_empty() {
+        agent_issues.push(format!("check collection: {}", attention_agents.join(", ")));
     }
     if !spool_agents.is_empty() {
         agent_issues.push(format!("spool backlog: {}", spool_agents.join(", ")));

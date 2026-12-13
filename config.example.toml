@@ -70,6 +70,9 @@ hub_url = "https://analytics.example.com"
 token = "drcho_agt_replace_me"
 spool_path = "/var/lib/derecho/spool.db"
 spool_max_mb = 50
+# Per-log advisories. Set either value to 0 to disable that warning.
+log_warn_mb = 1024
+log_stall_secs = 300
 flush_interval_ms = 2000
 batch_size = 500
 

@@ -37,7 +37,7 @@ pub struct AgentListenerState {
     pub config: Arc<std::sync::RwLock<Arc<Config>>>,
     pub salts: Arc<DailySaltStore>,
     pub geo: GeoIpHolder,
-    pub tx: mpsc::Sender<IngestEvent>,
+    pub tx: mpsc::Sender<(IngestEvent, bool)>,
 }
 
 pub fn build_agent_router(state: AgentListenerState) -> Router {
@@ -183,9 +183,8 @@ fn enqueue_local_beacon(
 ) -> Response {
     let now = Utc::now().timestamp();
     let day = utc_day(now);
-    // Never generate a local random salt in the agent listener — wait for hub-synced salt so
-    // visitor hashes always match server logs and hub dedup.
-    let Some(salt) = state.salts.get(&site_id, day) else {
+    // Never generate a salt here. Offline tailing may have cached a local one.
+    let Some((salt, local)) = state.salts.cached_with_origin(&site_id, day) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
@@ -264,7 +263,7 @@ fn enqueue_local_beacon(
         Some(req_target_uri),
     );
 
-    match state.tx.try_send(ev) {
+    match state.tx.try_send((ev, local)) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(mpsc::error::TrySendError::Full(_)) => StatusCode::TOO_MANY_REQUESTS.into_response(),
         Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -277,10 +276,10 @@ fn enqueue_local_beacon(
 /// preserving headroom for server access logs during hub outages.
 fn spawn_beacon_spooler(
     spool: Arc<LocalSpool>,
-    mut rx: mpsc::Receiver<IngestEvent>,
+    mut rx: mpsc::Receiver<(IngestEvent, bool)>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut buf: Vec<IngestEvent> = Vec::with_capacity(BEACON_FLUSH_BATCH);
+        let mut buf: Vec<(IngestEvent, bool)> = Vec::with_capacity(BEACON_FLUSH_BATCH);
         let mut tick = tokio::time::interval(BEACON_FLUSH_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -312,7 +311,7 @@ fn spawn_beacon_spooler(
     })
 }
 
-async fn flush_beacon_buf(spool: &Arc<LocalSpool>, buf: &mut Vec<IngestEvent>) {
+async fn flush_beacon_buf(spool: &Arc<LocalSpool>, buf: &mut Vec<(IngestEvent, bool)>) {
     let batch = std::mem::take(buf);
     let sp = spool.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -323,7 +322,9 @@ async fn flush_beacon_buf(spool: &Arc<LocalSpool>, buf: &mut Vec<IngestEvent>) {
             );
             return;
         }
-        if let Err(e) = sp.push_events(&batch) {
+        let fallback = batch.iter().filter(|(_, local)| *local).count() as u64;
+        let events = batch.into_iter().map(|(ev, _)| ev).collect::<Vec<_>>();
+        if let Err(e) = sp.push_beacons(&events, fallback) {
             tracing::warn!(error = %e, "failed to spool local JS beacon batch");
         }
     })
@@ -340,7 +341,7 @@ pub async fn run_agent_listener(
     spool: Arc<LocalSpool>,
     mut shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let (tx, rx) = mpsc::channel::<IngestEvent>(BEACON_QUEUE_CAPACITY);
+    let (tx, rx) = mpsc::channel::<(IngestEvent, bool)>(BEACON_QUEUE_CAPACITY);
     let spooler = spawn_beacon_spooler(spool, rx);
 
     let state = AgentListenerState {
@@ -411,6 +412,39 @@ mod tests {
     use super::*;
     use derecho_core::config::{LogFormat, LogSourceConfig};
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn only_committed_local_salt_events_count_across_logs_and_beacons() {
+        use crate::agent::tailer::poll_log_source;
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Arc::new(LocalSpool::open(dir.path().join("queue"), 1).unwrap());
+        let salts = DailySaltStore::new();
+        let src = LogSourceConfig {
+            format: LogFormat::NginxJson,
+            path: dir.path().join("log"),
+            default_site_id: "default".into(),
+        };
+        let now = Utc::now().timestamp();
+        std::fs::write(&src.path,format!(r#"{{"ts":{now},"host":"example.com","method":"GET","uri":"/test","status":200,"bytes":100,"ip":"192.0.2.1","ua":"Mozilla/5.0","referer":"-"}}
+"#)).unwrap();
+        let cfg = Config {
+            mode: derecho_core::config::Mode::Agent,
+            ..Default::default()
+        };
+        let (events, next) = poll_log_source(&src, None, &cfg, &salts, None).unwrap();
+        spool.push_observed_poll(&events, "log", &next).unwrap();
+        let day = utc_day(now);
+        let (_, fallback) = salts.cached_with_origin("default", day).unwrap();
+        salts.insert("default", day, [7; 32]);
+        let (_, synced) = salts.cached_with_origin("default", day).unwrap();
+        let mut beacons = vec![
+            (IngestEvent::default(), fallback),
+            (IngestEvent::default(), synced),
+        ];
+        flush_beacon_buf(&spool, &mut beacons).await;
+        let h = spool.health().unwrap();
+        assert_eq!((h.pending, h.delivery.fallback_events_total), (3, 2));
+    }
 
     #[test]
     fn authorizes_site_declared_in_agent_sources_without_duplicate_sites_block() {

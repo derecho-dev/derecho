@@ -219,6 +219,7 @@ pub async fn handle_batch(
     };
 
     // Check size cap BEFORE claiming batch_id so 413-rejected batches are never marked seen.
+    let health = derecho_core::delivery::from_heartbeat(&raw_bytes, &payload);
     let total_in = payload.events.len();
     if total_in > MAX_BATCH_EVENTS {
         return (
@@ -348,13 +349,14 @@ pub async fn handle_batch(
         }
     }
 
-    state.store.writer().try_send_heartbeat(
+    state.store.writer().try_send_health(
         payload.agent_id,
         payload.version,
         payload.spool_depth,
         accepted,
         site_counts,
         now,
+        health,
     );
 
     // Report only transient queue drops in `dropped`; permanently rejected unknown sites

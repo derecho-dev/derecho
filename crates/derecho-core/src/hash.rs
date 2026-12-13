@@ -79,12 +79,18 @@ fn salt_kv_key(site_id: &str, day: i32) -> String {
     format!("{SALT_KV_PREFIX}{site_id}:{day}")
 }
 
+#[derive(Clone, Copy)]
+struct SaltEntry {
+    value: [u8; 32],
+    local: bool,
+}
+
 /// Ephemeral daily salt store. Optionally persists *only* today's and yesterday's salts in
 /// SQLite `kv_settings` (purging anything older) so mid-day hub restarts and late yesterday log
 /// lines preserve consistent visitor hashes without storing long-term salts.
 #[derive(Default)]
 pub struct DailySaltStore {
-    salts: RwLock<HashMap<(String, i32), [u8; 32]>>,
+    salts: RwLock<HashMap<(String, i32), SaltEntry>>,
     store: Option<Arc<SqliteStore>>,
 }
 
@@ -119,7 +125,13 @@ impl DailySaltStore {
                         {
                             let mut arr = [0u8; 32];
                             arr.copy_from_slice(&bytes);
-                            initial.insert((sid.to_string(), day), arr);
+                            initial.insert(
+                                (sid.to_string(), day),
+                                SaltEntry {
+                                    value: arr,
+                                    local: true,
+                                },
+                            );
                         }
                     }
                     _ => {
@@ -137,10 +149,15 @@ impl DailySaltStore {
     /// Get or generate the ephemeral 32-byte salt for `(site_id, day)`.
     /// Also purges salts strictly older than `day - 1` (keeping yesterday briefly for late batches).
     pub fn get_or_create(&self, site_id: &str, day: i32) -> [u8; 32] {
+        self.get_with_origin(site_id, day).0
+    }
+
+    /// The origin travels with the salt under the same lock, including cache hits.
+    pub fn get_with_origin(&self, site_id: &str, day: i32) -> ([u8; 32], bool) {
         {
             let guard = self.salts.read().expect("salt lock poisoned");
             if let Some(salt) = guard.get(&(site_id.to_string(), day)) {
-                return *salt;
+                return (salt.value, salt.local);
             }
         }
 
@@ -160,7 +177,10 @@ impl DailySaltStore {
             let mut s = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut s);
             created = Some(s);
-            s
+            SaltEntry {
+                value: s,
+                local: true,
+            }
         });
         drop(guard);
 
@@ -175,7 +195,7 @@ impl DailySaltStore {
                 let _ = store.delete_kv_setting(&salt_kv_key(&sid, d));
             }
         }
-        salt
+        (salt.value, salt.local)
     }
 
     /// Explicitly insert a salt fetched from a remote hub (used by `derecho agent`).
@@ -183,12 +203,24 @@ impl DailySaltStore {
         let mut guard = self.salts.write().expect("salt lock poisoned");
         let min_day = prev_utc_day(day);
         guard.retain(|(_, d), _| *d >= min_day);
-        guard.insert((site_id.to_string(), day), salt);
+        guard.insert(
+            (site_id.to_string(), day),
+            SaltEntry {
+                value: salt,
+                local: false,
+            },
+        );
     }
 
     pub fn get(&self, site_id: &str, day: i32) -> Option<[u8; 32]> {
+        self.cached_with_origin(site_id, day).map(|v| v.0)
+    }
+
+    pub fn cached_with_origin(&self, site_id: &str, day: i32) -> Option<([u8; 32], bool)> {
         let guard = self.salts.read().expect("salt lock poisoned");
-        guard.get(&(site_id.to_string(), day)).copied()
+        guard
+            .get(&(site_id.to_string(), day))
+            .map(|s| (s.value, s.local))
     }
 }
 

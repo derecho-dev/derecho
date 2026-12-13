@@ -692,3 +692,81 @@ async fn retry_mixed_versions() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn blocked_hub_requests_do_not_stop_local_polling_or_shutdown() {
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("access.log");
+    let mut f = std::fs::File::create(&log).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let batch = seen.clone();
+    let app = Router::new()
+        .route(
+            "/ingest/v1/sites",
+            get(move || async move {
+                let _ = seen.send("sites");
+                std::future::pending::<()>().await
+            }),
+        )
+        .route(
+            "/ingest/v1/batch",
+            post(move || async move {
+                let _ = batch.send("batch");
+                std::future::pending::<()>().await
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut cfg = Config {
+        mode: Mode::Agent,
+        ..Default::default()
+    };
+    cfg.agent.hub_url = format!("http://{addr}");
+    cfg.agent.spool_path = dir.path().join("agent.db");
+    cfg.agent.flush_interval_ms = 100;
+    cfg.agent.sources = vec![LogSourceConfig {
+        path: log.clone(),
+        format: LogFormat::NginxJson,
+        default_site_id: "default".into(),
+    }];
+    let spool = LocalSpool::open(&cfg.agent.spool_path, 1).unwrap();
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_agent(Arc::new(cfg), rx));
+    tokio::time::timeout(Duration::from_secs(6),async {
+        let first=requests.recv().await.unwrap();
+        assert_ne!(requests.recv().await.unwrap(),first);
+        let now=Utc::now().timestamp();
+        for n in 1..=2 {
+            writeln!(f,r#"{{"ts":{now},"host":"example.com","method":"GET","uri":"/pending/{n}","status":200,"bytes":100,"ip":"192.0.2.1","ua":"Mozilla/5.0","referer":"-"}}"#).unwrap();
+            let end=f.metadata().unwrap().len();
+            while spool.get_checkpoint(log.to_str().unwrap()).unwrap().map(|c| c.1)!=Some(end) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(spool.depth().unwrap(),n);
+        }
+    }).await.expect("local polls must not wait for the HTTP timeout");
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(4), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    server.abort();
+    assert_eq!(spool.depth().unwrap(), 2);
+    let shipment = spool.claim_batch(100).unwrap();
+    // A separate heartbeat can be blocked while the first event is already
+    // pinned. Both records must be recoverable in order across that boundary.
+    assert_eq!(shipment.batch_id, spool.claim_batch(100).unwrap().batch_id);
+    let mut recovered = vec![];
+    while spool.depth().unwrap() > 0 {
+        let batch = spool.claim_batch(100).unwrap();
+        recovered.extend(batch.rows.iter().map(|(_, event)| event.path.clone()));
+        spool.ack_up_to(batch.rows.last().unwrap().0).unwrap();
+    }
+    assert_eq!(recovered, ["/pending/1", "/pending/2"]);
+}

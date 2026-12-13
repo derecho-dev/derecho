@@ -358,6 +358,12 @@ pub struct AgentConfig {
     pub spool_path: PathBuf,
     #[serde(default = "default_spool_max_mb")]
     pub spool_max_mb: u64,
+    /// Advisory size per log in MiB. Defaults to 1024, zero disables it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_warn_mb: Option<u64>,
+    /// Seconds without committed progress while complete records wait. Zero disables warnings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_stall_secs: Option<u64>,
     #[serde(default = "default_agent_flush_ms")]
     pub flush_interval_ms: u64,
     #[serde(default = "default_flush_batch_size")]
@@ -384,6 +390,12 @@ pub struct AgentConfig {
     pub auto_update_geoip: bool,
 }
 
+impl AgentConfig {
+    pub fn stall_seconds(&self) -> u64 {
+        self.log_stall_secs.unwrap_or(300)
+    }
+}
+
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
@@ -392,6 +404,8 @@ impl Default for AgentConfig {
             token: String::new(),
             spool_path: default_spool_path(),
             spool_max_mb: default_spool_max_mb(),
+            log_warn_mb: None,
+            log_stall_secs: None,
             flush_interval_ms: default_agent_flush_ms(),
             batch_size: default_flush_batch_size(),
             sources: vec![],

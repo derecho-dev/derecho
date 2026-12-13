@@ -3,6 +3,7 @@ use derecho_core::config::{Config, LogSourceConfig};
 use derecho_core::geo::GeoIpResolver;
 use derecho_core::hash::{DailySaltStore, utc_day};
 use derecho_core::logparse::{is_noise_hit, parse_log_line};
+use derecho_core::storage::collection::Poll;
 use derecho_core::wire::{EventSource, IngestEvent};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -13,13 +14,13 @@ const MAX_RECORD_BYTES: usize = 256 * 1024;
 const MAX_LINES_PER_POLL: usize = 2000;
 
 #[cfg(unix)]
-fn file_inode(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn file_inode(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     meta.ino()
 }
 
 #[cfg(not(unix))]
-fn file_inode(_meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn file_inode(_meta: &std::fs::Metadata) -> u64 {
     0
 }
 
@@ -32,7 +33,34 @@ pub struct TailCursor {
 /// Retained open file handle for draining trailing lines across log rotation.
 pub struct TailState {
     pub cursor: TailCursor,
+    pub poll: Poll,
     pub open_file: Option<File>,
+    /// Size of the current path, even while draining a rotated handle.
+    pub current_len: u64,
+}
+
+impl TailState {
+    /// Default idle sampling period is one minute.
+    pub fn should_commit(&self, prev: Option<&Self>) -> bool {
+        self.commit_due(prev, 0)
+    }
+
+    pub(super) fn commit_due(&self, prev: Option<&Self>, threshold: u64) -> bool {
+        let Some(prev) = prev else { return true };
+        // Keep at least two idle observations per warning window when possible.
+        let sample_secs = if threshold == 0 {
+            60
+        } else {
+            (threshold / 2).clamp(1, 60)
+        };
+        self.cursor != prev.cursor
+            || self.poll.records > 0
+            || self.poll.truncated
+            || self.poll.rotated
+            || prev.open_file.is_none()
+            || self.poll.ts < prev.poll.ts
+            || self.poll.ts.abs_diff(prev.poll.ts) >= sample_secs
+    }
 }
 
 /// Read up to `MAX_LINES_PER_POLL` newly appended lines from `source.path`, draining any
@@ -48,7 +76,7 @@ pub fn poll_log_source(
     geo: Option<&GeoIpResolver>,
 ) -> std::io::Result<(Vec<IngestEvent>, TailState)> {
     let mut events = Vec::new();
-    let mut lines_read = 0usize;
+    let mut poll = Poll::default();
 
     let current_file = File::open(&source.path)?;
     let current_meta = current_file.metadata()?;
@@ -74,9 +102,10 @@ pub fn poll_log_source(
                     salts,
                     geo,
                     &mut events,
-                    &mut lines_read,
+                    &mut poll,
                 )?;
-                if lines_read >= MAX_LINES_PER_POLL {
+                if poll.records >= MAX_LINES_PER_POLL {
+                    poll.ts = chrono::Utc::now().timestamp();
                     return Ok((
                         events,
                         TailState {
@@ -84,12 +113,18 @@ pub fn poll_log_source(
                                 inode: state.cursor.inode,
                                 offset: old_offset,
                             },
+                            poll,
+                            current_len,
                             open_file: Some(old_file.try_clone()?),
                         },
                     ));
                 }
             }
+            // Record the rotation only when switching to the new file.
+            poll.rotated = true;
             offset = 0;
+        } else {
+            poll.truncated = true;
         }
     }
 
@@ -101,16 +136,19 @@ pub fn poll_log_source(
         salts,
         geo,
         &mut events,
-        &mut lines_read,
+        &mut poll,
     )?;
 
+    poll.ts = chrono::Utc::now().timestamp();
     Ok((
         events,
         TailState {
+            poll,
             cursor: TailCursor {
                 inode: current_inode,
                 offset,
             },
+            current_len,
             open_file: Some(current_file),
         },
     ))
@@ -125,7 +163,7 @@ fn read_lines_into(
     salts: &DailySaltStore,
     geo: Option<&GeoIpResolver>,
     events: &mut Vec<IngestEvent>,
-    lines_read: &mut usize,
+    poll: &mut Poll,
 ) -> std::io::Result<()> {
     let mut cloned = file.try_clone()?;
     cloned.seek(SeekFrom::Start(*offset))?;
@@ -134,7 +172,7 @@ fn read_lines_into(
     let mut reader = BufReader::new(cloned.take(available));
     let mut line = Vec::new();
     let mut rejected = 0u64;
-    while *lines_read < MAX_LINES_PER_POLL {
+    while poll.records < MAX_LINES_PER_POLL {
         line.clear();
         let mut consumed = 0u64;
         let complete = loop {
@@ -157,7 +195,7 @@ fn read_lines_into(
             break;
         }
         *offset += consumed;
-        *lines_read += 1;
+        poll.records += 1;
         if consumed <= MAX_RECORD_BYTES as u64 && line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -187,7 +225,7 @@ fn read_lines_into(
         }
 
         let day = utc_day(hit.ts);
-        let salt = salts.get_or_create(&site_id, day);
+        let (salt, local) = salts.get_with_origin(&site_id, day);
         if let Some(ev) = derecho_core::client::enrich_hit(
             config,
             geo,
@@ -210,10 +248,14 @@ fn read_lines_into(
                 signature_evidence: hit.signature_evidence,
             },
         ) {
+            if local && config.mode == derecho_core::config::Mode::Agent {
+                poll.fallback_events += 1;
+            }
             events.push(ev);
         }
     }
 
+    poll.rejected += rejected;
     if rejected > 0 {
         // Count attempts, including rereads under backpressure. Warn on the
         // first failure and when the total crosses a power of two.

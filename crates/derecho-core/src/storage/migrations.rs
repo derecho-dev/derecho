@@ -340,6 +340,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (12, V12_SCHEMA),
     (13, V13_SCHEMA),
     (14, V14_SCHEMA),
+    (15, super::collection::SCHEMA),
+    (
+        16,
+        "CREATE TABLE IF NOT EXISTS agent_health (
+         agent_id TEXT PRIMARY KEY, received_ts INTEGER NOT NULL, report TEXT NOT NULL
+     ) WITHOUT ROWID;",
+    ),
 ];
 
 pub fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {

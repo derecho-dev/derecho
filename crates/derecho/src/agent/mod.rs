@@ -1,7 +1,33 @@
 pub mod listener;
 pub mod shipper;
 pub mod spool;
+mod stall;
 pub mod tailer;
+
+pub(crate) fn oversized(bytes: u64, limit_mb: Option<u64>) -> bool {
+    let limit = limit_mb.unwrap_or(1024);
+    limit > 0 && bytes / (1024 * 1024) >= limit
+}
+
+#[derive(Default)]
+struct LargeLogs(std::collections::HashSet<String>);
+
+impl LargeLogs {
+    fn observe(&mut self, path: &str, bytes: u64, limit_mb: Option<u64>) {
+        if oversized(bytes, limit_mb) {
+            if !self.0.contains(path) {
+                self.0.insert(path.to_owned());
+                tracing::warn!(
+                    path,
+                    bytes,
+                    "large log file, check rotation and free disk space"
+                );
+            }
+        } else if self.0.remove(path) {
+            tracing::info!(path, bytes, "large log advisory cleared");
+        }
+    }
+}
 
 use crate::agent::shipper::HubShipper;
 use crate::agent::spool::LocalSpool;
@@ -67,20 +93,10 @@ pub async fn run_agent(
     // agents for log host-routing, `ignore_paths`, salt sync, and local `/_d` authorization.
     let live_config = Arc::new(std::sync::RwLock::new(config.clone()));
 
-    // Optional local first-party HTTP/Unix listener for on-box JS & pixel collection.
-    let mut listener_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>> =
-        config.agent.listen.clone().map(|addr| {
-            let l_cfg = live_config.clone();
-            let l_salts = salts.clone();
-            let l_geo = geo.clone();
-            let l_spool = spool.clone();
-            let l_shutdown = shutdown.clone();
-            tokio::spawn(async move {
-                listener::run_agent_listener(addr, l_cfg, l_salts, l_geo, l_spool, l_shutdown).await
-            })
-        });
-
     // Load saved checkpoints from spool.
+    let mut large_logs = LargeLogs::default();
+    let mut stalls = stall::Stalls::default();
+    let threshold = config.agent.stall_seconds();
     let mut states: HashMap<String, TailState> = HashMap::new();
     for src in &config.agent.sources {
         let key = src.path.to_string_lossy().to_string();
@@ -90,20 +106,149 @@ pub async fn run_agent(
                 TailState {
                     cursor: TailCursor { inode, offset },
                     open_file: None,
+                    poll: Default::default(),
+                    current_len: 0,
                 },
             );
         }
     }
 
     let poll_interval = Duration::from_millis(config.agent.flush_interval_ms.clamp(100, 10_000));
-    let mut backoff_secs: u64 = 0;
+    // The listener owns graceful shutdown and drains queued beacons. With no
+    // listener the shutdown signal itself ends the independent loops.
+    let stop = async {
+        if let Some(addr) = config.agent.listen.clone() {
+            listener::run_agent_listener(
+                addr,
+                live_config.clone(),
+                salts.clone(),
+                geo.clone(),
+                spool.clone(),
+                shutdown,
+            )
+            .await
+        } else {
+            let _ = shutdown.wait_for(|stop| *stop).await;
+            Ok(())
+        }
+    };
+    let (ready, startup) = tokio::sync::oneshot::channel();
+    // The snapshot is in memory and contains only one-based source numbers.
+    let observations = std::sync::Mutex::new(Vec::<derecho_core::delivery::Source>::new());
+    let first_poll = tokio::sync::Notify::new();
+    let collect = async {
+        // Give a healthy hub the first chance to supply host routing and salts.
+        // Never let a slow startup request block offline spooling indefinitely.
+        if tokio::time::timeout(Duration::from_secs(2), startup)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "hub startup sync still pending; collecting with available routes and salts"
+            );
+        }
+        loop {
+            let active_cfg = live_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let active_geo = geo.load();
+            for (i, src) in active_cfg.agent.sources.iter().enumerate() {
+                let key = src.path.to_string_lossy().to_string();
+                let prev = states.get(&key);
+                let result = poll_log_source(src, prev, &active_cfg, &salts, active_geo.as_deref());
+                let large = result
+                    .as_ref()
+                    .is_ok_and(|(_, s)| oversized(s.current_len, active_cfg.agent.log_warn_mb));
+                let unreadable = result.is_err();
+                match result {
+                    Ok((events, next)) => {
+                        large_logs.observe(&key, next.current_len, active_cfg.agent.log_warn_mb);
+                        if next.commit_due(prev, threshold) {
+                            match spool.push_observed_poll(&events, &key, &next) {
+                                Ok(_) => {
+                                    stalls.committed(&key);
+                                    states.insert(key.clone(), next);
+                                }
+                                Err(e) => stalls.failed(&key, next.poll.records, threshold, e),
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        tracing::debug!(path = %key, "log file not yet created");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, path = %key, "failed to poll log source");
+                    }
+                }
 
+                let stalled = stalls.active(&key);
+                let mut rows = observations.lock().expect("source health lock");
+                if rows.len() == i {
+                    rows.push(Default::default());
+                }
+                let old = &rows[i];
+                let issue_since_ts = if !large && !stalled && !unreadable {
+                    None
+                } else if (large, stalled, unreadable) == (old.large, old.stalled, old.unreadable) {
+                    old.issue_since_ts
+                } else {
+                    Some(chrono::Utc::now().timestamp())
+                };
+                rows[i] = derecho_core::delivery::Source {
+                    number: (i + 1) as u32,
+                    large,
+                    stalled,
+                    unreadable,
+                    sampled: true,
+                    issue_since_ts,
+                };
+            }
+            first_poll.notify_one();
+            tokio::time::sleep(poll_interval).await;
+        }
+    };
+
+    let report = async {
+        first_poll.notified().await;
+        loop {
+            let snapshot = observations.lock().expect("source health lock").clone();
+            if let Err(error) = shipper.heartbeat(&spool, snapshot).await {
+                tracing::debug!(%error,"health report deferred");
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    };
+
+    // Dropping the network futures cancels their waits. A cancelled shipment
+    // remains pinned in SQLite and can safely retry with the same identity.
+    tokio::select! {
+        result = stop => result?,
+        _ = collect => unreachable!(),
+        _ = report => unreachable!(),
+        _ = refresh_routes(&config, &live_config, &shipper, &salts, ready, poll_interval) => unreachable!(),
+        _ = refresh_feeds(&shipper) => unreachable!(),
+        _ = deliver(&shipper, &spool, config.agent.batch_size.max(1), poll_interval) => unreachable!(),
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), shipper.ship_events(&spool)).await;
+    Ok(())
+}
+
+async fn refresh_routes(
+    config: &Config,
+    live_config: &std::sync::RwLock<Arc<Config>>,
+    shipper: &HubShipper,
+    salts: &DailySaltStore,
+    ready: tokio::sync::oneshot::Sender<()>,
+    interval: Duration,
+) {
+    let mut ready = Some(ready);
     loop {
         // Sync hub site catalog (TOML + DB sites) periodically so remote agents learn Day-2
         // sites automatically without SSH or restarts.
         match shipper.sync_sites().await {
             Ok(Some(hub_sites)) => {
-                let mut merged = (*config).clone();
+                let mut merged = config.clone();
                 for hs in hub_sites {
                     if let Some(existing) = merged.sites.iter_mut().find(|s| s.id == hs.id) {
                         for d in hs.domains {
@@ -134,15 +279,24 @@ pub async fn run_agent(
             .clone();
         // Sync salts for configured + hub-synced sites and default source sites.
         for site in &active_cfg.sites {
-            if let Err(e) = shipper.sync_salt(&site.id, &salts).await {
+            if let Err(e) = shipper.sync_salt(&site.id, salts).await {
                 tracing::debug!(error = %e, site_id = %site.id, "salt sync deferred");
             }
         }
         for src in &active_cfg.agent.sources {
-            if let Err(e) = shipper.sync_salt(&src.default_site_id, &salts).await {
+            if let Err(e) = shipper.sync_salt(&src.default_site_id, salts).await {
                 tracing::debug!(error = %e, site_id = %src.default_site_id, "salt sync deferred");
             }
         }
+        if let Some(tx) = ready.take() {
+            let _ = tx.send(());
+        }
+        tokio::time::sleep(interval.max(Duration::from_secs(1))).await;
+    }
+}
+
+async fn refresh_feeds(shipper: &HubShipper) {
+    loop {
         if let Err(e) = shipper.sync_bot_ips().await {
             tracing::debug!(error = %e, "AI crawler IP sync deferred");
         }
@@ -150,44 +304,21 @@ pub async fn run_agent(
             tracing::debug!(error = %e, "agent catalog sync deferred");
         }
 
-        // Poll all configured log sources. Only advance cursor/checkpoint if spool write succeeds.
-        // Note: `sync_salt` above runs before every poll pass, so healthy agents always have today's
-        // hub salt before tailing; we intentionally do NOT gate polling on `default_site_id`'s salt
-        // so host-routed multi-site logs (without a `default` site) and offline spooling both work.
-        let active_geo = geo.load();
-        for src in &active_cfg.agent.sources {
-            let key = src.path.to_string_lossy().to_string();
-            let prev = states.get(&key);
-            match poll_log_source(src, prev, &active_cfg, &salts, active_geo.as_deref()) {
-                Ok((events, next)) => {
-                    let cursor = next.cursor;
-                    if events.is_empty() && prev.is_some_and(|p| p.cursor == cursor) {
-                        states.insert(key, next);
-                        continue;
-                    }
-                    match spool.push_poll(&events, &key, cursor.inode, cursor.offset) {
-                        Ok(_) => {
-                            states.insert(key, next);
-                        }
-                        Err(e) => tracing::warn!(error=%e,"failed to persist poll; holding cursor"),
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    tracing::debug!(path = %key, "log file not yet created");
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, path = %key, "failed to poll log source");
-                }
-            }
-        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
 
+async fn deliver(
+    shipper: &HubShipper,
+    spool: &LocalSpool,
+    batch_cap: usize,
+    poll_interval: Duration,
+) {
+    let mut backoff_secs: u64 = 0;
+    loop {
         // Ship spooled batches to hub (bounded drain so backlogs & >250 req/s traffic catch up fast).
-        let batch_cap = config.agent.batch_size.max(1);
         for _ in 0..10 {
-            if *shutdown.borrow() {
-                break;
-            }
-            match shipper.ship_once(&spool).await {
+            match shipper.ship_events(spool).await {
                 Ok(sent) => {
                     backoff_secs = 0;
                     if sent > 0 {
@@ -215,30 +346,8 @@ pub async fn run_agent(
             poll_interval
         };
 
-        // Surface any fatal local-listener exit immediately instead of running silently degraded.
-        if let Some(handle) = listener_task.as_mut()
-            && handle.is_finished()
-        {
-            let h = listener_task.take().unwrap();
-            h.await??;
-        }
-
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    // Wait for listener to stop accepting & flush queued beacons before final ship.
-                    if let Some(h) = listener_task.take() {
-                        let _ = h.await;
-                    }
-                    let _ = shipper.ship_once(&spool).await;
-                    break;
-                }
-            }
-        }
+        tokio::time::sleep(wait).await;
     }
-
-    Ok(())
 }
 
 /// Run local log tailing directly into `SqliteStore` for `standalone` mode (zero network hop),
@@ -254,6 +363,9 @@ pub async fn run_standalone_tailers(
         return;
     }
     let mut delay = Duration::from_secs(1);
+    let mut large_logs = LargeLogs::default();
+    let mut stalls = stall::Stalls::default();
+    let threshold = config.agent.stall_seconds();
     let mut states = loop {
         match load_standalone_checkpoints(&config, &store).await {
             Ok(loaded) => break loaded,
@@ -280,16 +392,23 @@ pub async fn run_standalone_tailers(
                 }
                 Err(e) => tracing::warn!(error=%e,path=%key,"failed to poll standalone source"),
                 Ok((events, next)) => {
-                    if events.is_empty() && prev.is_some_and(|p| p.cursor == next.cursor) {
-                        states.insert(key, next);
+                    large_logs.observe(&key, next.current_len, tick_cfg.agent.log_warn_mb);
+                    if !next.commit_due(prev, threshold) {
                         continue;
                     }
                     let cursor = next.cursor;
-                    let origin = Origin::log(&key, cursor.inode, cursor.offset);
+                    let origin =
+                        Origin::log_poll(&key, cursor.inode, cursor.offset, Some(next.poll));
                     if store.writer().admit(origin, events).await == Admission::Stored {
+                        stalls.committed(&key);
                         states.insert(key, next);
                     } else {
-                        tracing::warn!(path = %key, "inbox unavailable; holding standalone log cursor");
+                        stalls.failed(
+                            &key,
+                            next.poll.records,
+                            threshold,
+                            "standalone inbox unavailable",
+                        );
                     }
                 }
             }
@@ -339,6 +458,8 @@ async fn load_standalone_checkpoints(
                 TailState {
                     cursor: TailCursor { inode, offset },
                     open_file: None,
+                    poll: Default::default(),
+                    current_len: 0,
                 },
             );
         }

@@ -213,7 +213,8 @@
                   <th>Sites</th>
                   <th>Version</th>
                   <th class="num">Spool</th>
-                  <th class="num">Last seen</th>
+                  <th class="num">Contact</th>
+                  <th class="num">Last delivery</th>
                 </tr>
               </thead>
               <tbody>
@@ -228,7 +229,11 @@
                   <td class="num {% if a.status_class == "err" %}status-err{% else if a.status_class == "warn" %}status-warn{% else %}muted{% endif %}">
                     {% if a.last_seen_ts > 0 %}<span data-ts="{{ a.last_seen_ts }}">{{ a.last_seen_ts }}</span>{% else %}never{% endif %}
                   </td>
+                  <td class="num muted">{% if let Some(ts) = a.delivery_ts %}<span data-ts="{{ ts }}">{{ ts }}</span>{% else %}—{% endif %}</td>
                 </tr>
+                {% if !a.health_note.is_empty() %}
+                <tr><td colspan="6" class="{% if a.attention %}status-warn{% else %}muted{% endif %}" style="white-space:normal;overflow-wrap:anywhere">{{ a.health_note }}</td></tr>
+                {% endif %}
                 {% endfor %}
               </tbody>
             </table>

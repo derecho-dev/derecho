@@ -1,3 +1,4 @@
+pub mod collection;
 pub mod intake;
 pub mod migrations;
 pub mod query;
@@ -1119,6 +1120,8 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         let old_ts = now - 100 * 86_400; // outside 90d retention
 
+        // Keep both moves in one UTC bucket even just after the hour.
+        let event_hour = (now - 120).div_euclid(3600) * 3600;
         // Seed 3 events:
         // 1. Inside retention: Datacenter:AWS browser with ua_products containing `FutureAssist`
         // 2. Inside retention: Unrecognised signed agent from `later-signer.example`
@@ -1126,7 +1129,7 @@ mod tests {
         assert!(store.writer().try_send_events(vec![
             IngestEvent {
                 site_id: "s1".into(),
-                ts: now - 120,
+                ts: event_hour,
                 visitor_hash: [1; 16],
                 path: "/pricing".into(),
                 status: 200,
@@ -1145,7 +1148,7 @@ mod tests {
             },
             IngestEvent {
                 site_id: "s1".into(),
-                ts: now - 60,
+                ts: event_hour + 60,
                 visitor_hash: [2; 16],
                 path: "/docs".into(),
                 status: 200,

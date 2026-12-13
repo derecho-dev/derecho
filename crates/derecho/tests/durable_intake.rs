@@ -1,5 +1,6 @@
 use derecho_core::storage::{
     SqliteStore,
+    collection::{Poll, history},
     intake::{Admission, Origin, checkpoint},
     writer::WriterConfig,
 };
@@ -50,10 +51,24 @@ async fn failures_roll_back_receipt_cursor_and_consumption() {
         Admission::Unavailable
     );
     assert_eq!(
-        w.admit(Origin::log("x", 4, 5), b.events.clone()).await,
+        w.admit(
+            Origin::log_poll(
+                "x",
+                4,
+                5,
+                Some(Poll {
+                    ts: 100,
+                    records: 1,
+                    ..Default::default()
+                })
+            ),
+            b.events.clone()
+        )
+        .await,
         Admission::Unavailable
     );
     assert_eq!(checkpoint(&db, "x").unwrap(), None);
+    assert!(history(&db, "x").unwrap().is_none());
     assert_eq!(count(&db, "ingest_receipts"), 0);
     db.execute_batch("DROP TRIGGER fail; CREATE TRIGGER fail BEFORE INSERT ON raw_events BEGIN SELECT RAISE(ABORT,'analytics failure'); END;").unwrap();
     let (a, z) = tokio::join!(
@@ -281,4 +296,58 @@ fn receipt_digest_is_stable_for_existing_events() {
             80, 24, 101, 42, 216, 3, 149, 167, 133, 66, 70, 97, 93, 163
         ]
     );
+}
+
+#[tokio::test]
+async fn standalone_observations_keep_distinct_transition_times() {
+    let dir = tempdir().unwrap();
+    let cfg = config(dir.path());
+    let store = SqliteStore::open(cfg.clone()).unwrap();
+    let db = Connection::open(&cfg.db_path).unwrap();
+    let w = store.writer();
+    assert_eq!(
+        w.admit(Origin::log("log", 1, 50), vec![]).await,
+        Admission::Stored
+    );
+    assert!(history(&db, "log").unwrap().is_none());
+    for (offset, poll) in [
+        (
+            10,
+            Poll {
+                ts: 100,
+                rotated: true,
+                records: 2,
+                rejected: 1,
+                ..Default::default()
+            },
+        ),
+        (
+            0,
+            Poll {
+                ts: 110,
+                truncated: true,
+                ..Default::default()
+            },
+        ),
+        (
+            0,
+            Poll {
+                ts: 170,
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert_eq!(
+            w.admit(Origin::log_poll("log", 2, offset, Some(poll)), vec![])
+                .await,
+            Admission::Stored
+        );
+    }
+    let h = history(&db, "log").unwrap().unwrap();
+    assert_eq!(h.last_sampled_poll_ts, 170);
+    assert_eq!(h.last_rotation_ts, Some(100));
+    assert_eq!(h.last_truncation_ts, Some(110));
+    assert_eq!(h.last_record_read_ts, Some(100));
+    assert_eq!(h.rejected_records_total, 1);
+    assert_eq!(checkpoint(&db, "log").unwrap(), Some((2, 0)));
 }

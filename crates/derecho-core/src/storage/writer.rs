@@ -28,6 +28,7 @@ pub enum WriterMsg {
         reply: tokio::sync::oneshot::Sender<Admission>,
     },
     AgentHeartbeat {
+        health: Option<Box<crate::delivery::Health>>,
         agent_id: String,
         version: String,
         spool_depth: u64,
@@ -174,7 +175,30 @@ impl WriterHandle {
         site_counts: Vec<(String, usize)>,
         seen_at: i64,
     ) {
+        self.try_send_health(
+            agent_id,
+            version,
+            spool_depth,
+            events_count,
+            site_counts,
+            seen_at,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_send_health(
+        &self,
+        agent_id: String,
+        version: String,
+        spool_depth: u64,
+        events_count: usize,
+        site_counts: Vec<(String, usize)>,
+        seen_at: i64,
+        health: Option<crate::delivery::Health>,
+    ) {
         let _ = self.tx.try_send(WriterMsg::AgentHeartbeat {
+            health: health.map(Box::new),
             agent_id,
             version,
             spool_depth,
@@ -340,6 +364,7 @@ fn run_writer_loop(
                 }
             }
             Ok(WriterMsg::AgentHeartbeat {
+                health,
                 agent_id,
                 version,
                 spool_depth,
@@ -355,6 +380,7 @@ fn run_writer_loop(
                     events_count,
                     &site_counts,
                     seen_at,
+                    health.as_deref(),
                 ) {
                     tracing::warn!(error = %e, agent_id, "failed to record agent heartbeat");
                 }
@@ -452,6 +478,7 @@ fn run_writer_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upsert_agent_heartbeat(
     conn: &Connection,
     agent_id: &str,
@@ -460,6 +487,7 @@ fn upsert_agent_heartbeat(
     events_count: usize,
     site_counts: &[(String, usize)],
     seen_at: i64,
+    health: Option<&crate::delivery::Health>,
 ) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -478,6 +506,13 @@ fn upsert_agent_heartbeat(
             events_count as i64
         ],
     )?;
+    if let Some(health) = health {
+        let report = serde_json::to_string(health)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute("INSERT INTO agent_health(agent_id,received_ts,report) VALUES(?1,?2,?3)
+            ON CONFLICT(agent_id) DO UPDATE SET received_ts=excluded.received_ts,report=excluded.report
+            WHERE excluded.received_ts>=agent_health.received_ts",params![agent_id,seen_at,report])?;
+    }
     if !site_counts.is_empty() {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO agent_sites (agent_id, site_id, last_seen_ts, events_total)

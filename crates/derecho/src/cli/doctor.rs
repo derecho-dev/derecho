@@ -1,12 +1,39 @@
-use crate::agent::spool::LocalSpool;
+use super::health;
 use derecho_core::config::{Config, Mode};
 use reqwest::header::AUTHORIZATION;
 use serde::Serialize;
 use std::path::Path;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Pass,
+    Warning,
+    Failure,
+}
+
+impl Severity {
+    fn from_ok(ok: bool) -> Self {
+        if ok { Self::Pass } else { Self::Failure }
+    }
+}
+
+impl CheckItem {
+    fn new(name: impl Into<String>, severity: Severity, detail: String) -> Self {
+        // Existing JSON consumers treat ok=false as a hard failure.
+        Self {
+            name: name.into(),
+            ok: severity != Severity::Failure,
+            severity,
+            detail,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct CheckItem {
+    pub severity: Severity,
     pub name: String,
     pub ok: bool,
     pub detail: String,
@@ -28,19 +55,15 @@ pub async fn run_doctor(
 
     let cfg = match Config::from_file(config_path) {
         Ok(c) => {
-            checks.push(CheckItem {
-                name: "config".into(),
-                ok: true,
-                detail: format!("loaded valid config from {}", config_path.display()),
-            });
+            checks.push(CheckItem::new(
+                "config",
+                Severity::Pass,
+                format!("loaded valid config from {}", config_path.display()),
+            ));
             c
         }
         Err(e) => {
-            checks.push(CheckItem {
-                name: "config".into(),
-                ok: false,
-                detail: e.to_string(),
-            });
+            checks.push(CheckItem::new("config", Severity::Failure, e.to_string()));
             let report = DoctorReport {
                 ok: false,
                 mode: Mode::Standalone,
@@ -86,11 +109,11 @@ pub async fn run_doctor(
                 ))
             }
         };
-        checks.push(CheckItem {
-            name: "sqlite_db".into(),
-            ok: db_ok.is_ok(),
-            detail: db_ok.unwrap_or_else(|e| e),
-        });
+        checks.push(CheckItem::new(
+            "sqlite_db",
+            Severity::from_ok(db_ok.is_ok()),
+            db_ok.unwrap_or_else(|e| e),
+        ));
     }
 
     // Check optional GeoIP database if configured for the active mode.
@@ -105,37 +128,33 @@ pub async fn run_doctor(
     };
     if let Some(geo_path) = active_geo {
         match derecho_core::geo::GeoIpResolver::open(geo_path) {
-            Ok(_) => checks.push(CheckItem {
-                name: "geoip_db".into(),
-                ok: true,
-                detail: format!("loaded valid MMDB at {}", geo_path.display()),
-            }),
-            Err(e) => checks.push(CheckItem {
-                name: "geoip_db".into(),
-                ok: false,
-                detail: format!("{}: {e}", geo_path.display()),
-            }),
+            Ok(_) => checks.push(CheckItem::new(
+                "geoip_db",
+                Severity::Pass,
+                format!("loaded valid MMDB at {}", geo_path.display()),
+            )),
+            Err(e) => checks.push(CheckItem::new(
+                "geoip_db",
+                Severity::Failure,
+                format!("{}: {e}", geo_path.display()),
+            )),
         }
     }
 
     // Check log sources and Web Bot Auth signature header capture capability.
-    for src in &cfg.agent.sources {
-        let name = format!("log_source:{}", src.path.display());
-        match std::fs::File::open(&src.path) {
-            Ok(f) => {
-                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                checks.push(CheckItem {
-                    name,
-                    ok: true,
-                    detail: format!("readable ({len} bytes)"),
-                });
-            }
-            Err(e) => checks.push(CheckItem {
-                name,
-                ok: false,
-                detail: format!("cannot open: {e}"),
-            }),
-        }
+    let local = health::snapshot(&cfg);
+    for (src, source) in cfg.agent.sources.iter().zip(local.sources) {
+        checks.push(CheckItem::new(
+            format!("log_source:{}", src.path.display()),
+            if !source.readable() {
+                Severity::Failure
+            } else if source.is_large() || source.poll_overdue() {
+                Severity::Warning
+            } else {
+                Severity::Pass
+            },
+            source.detail(),
+        ));
         let sig_detail = match src.format {
             derecho_core::config::LogFormat::CaddyJson => {
                 "supported (Caddy JSON captures Signature, Signature-Input, Signature-Agent)"
@@ -147,11 +166,11 @@ pub async fn run_doctor(
                 "not available (nginx combined logs omit Signature headers; switch to nginx_json or Caddy JSON)"
             }
         };
-        checks.push(CheckItem {
-            name: format!("signature_capture:{}", src.default_site_id),
-            ok: true,
-            detail: sig_detail.to_string(),
-        });
+        checks.push(CheckItem::new(
+            format!("signature_capture:{}", src.default_site_id),
+            Severity::Pass,
+            sig_detail.to_string(),
+        ));
     }
 
     // Report active agent catalog version, feed, expiry warning, and Web Bot Auth signer key cache status.
@@ -166,67 +185,77 @@ pub async fn run_doctor(
     } else {
         format!("version {cat_ver} ({cat_feed} feed, {cat_agents} agents)")
     };
-    checks.push(CheckItem {
-        name: "agent_catalog".into(),
-        ok: !cat_expired,
-        detail: cat_detail,
-    });
+    checks.push(CheckItem::new(
+        "agent_catalog",
+        Severity::from_ok(!cat_expired),
+        cat_detail,
+    ));
     let (signers, keys, key_ts) = derecho_core::webbotauth::signer_key_cache_stats();
     let key_detail = match key_ts {
         Some(ts) => format!("{signers} signer(s), {keys} key(s) cached (updated_ts={ts})"),
         None => format!("{signers} signer(s), {keys} key(s) cached (no refresh yet)"),
     };
-    checks.push(CheckItem {
-        name: "web_bot_auth_keys".into(),
-        ok: true,
-        detail: key_detail,
-    });
+    checks.push(CheckItem::new(
+        "web_bot_auth_keys",
+        Severity::Pass,
+        key_detail,
+    ));
 
     if cfg.mode == Mode::Standalone && !cfg.agent.sources.is_empty() {
-        checks.push(standalone_checkpoints(&cfg.server.db_path));
-    }
-    if cfg.mode == Mode::Agent {
-        match LocalSpool::open(&cfg.agent.spool_path, cfg.agent.spool_max_mb) {
-            Ok(spool) => {
-                let depth = spool.depth()?;
-                let quarantined = spool.quarantined()?;
-                let evictions = spool.evictions()?;
-                checks.push(CheckItem {
-                    name: "agent_spool".into(),
-                    ok: true,
-                    detail: format!(
-                        "spool OK at {} ({depth} pending events, {quarantined} quarantined, {evictions} evicted since counting began)",
-                        cfg.agent.spool_path.display()
-                    ),
-                });
-            }
-            Err(e) => checks.push(CheckItem {
-                name: "agent_spool".into(),
-                ok: false,
-                detail: e.to_string(),
-            }),
+        if let Some(detail) = local.database_error {
+            checks.push(CheckItem::new(
+                "standalone_checkpoints",
+                Severity::Failure,
+                detail,
+            ));
+        } else {
+            checks.push(standalone_checkpoints(&cfg.server.db_path));
         }
+    } else if cfg.mode == Mode::Agent {
+        let path = &cfg.agent.spool_path;
+        checks.push(match (local.database_error, local.queue) {
+            (Some(error), _) => CheckItem::new("agent_spool", Severity::Failure, error),
+            (_, Some(q)) => CheckItem::new(
+                "agent_spool",
+                if q.quarantined > 0
+                    || q.delivery
+                        .as_ref()
+                        .and_then(|d| d.oldest_queued_ts)
+                        .is_some_and(|t| chrono::Utc::now().timestamp().saturating_sub(t) >= 300)
+                {
+                    Severity::Warning
+                } else {
+                    Severity::Pass
+                },
+                format!(
+                    "Readable spool at {} ({}). Write access was not tested.",
+                    path.display(),
+                    q.detail()
+                ),
+            ),
+            (_, None) => spool_preflight(path),
+        });
         let hub_url = cfg.agent.hub_url.trim_end_matches('/');
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()?;
 
         match client.get(format!("{hub_url}/healthz")).send().await {
-            Ok(r) if r.status().is_success() => checks.push(CheckItem {
-                name: "hub_healthz".into(),
-                ok: true,
-                detail: format!("{hub_url}/healthz returned {}", r.status()),
-            }),
-            Ok(r) => checks.push(CheckItem {
-                name: "hub_healthz".into(),
-                ok: false,
-                detail: format!("{hub_url}/healthz returned {}", r.status()),
-            }),
-            Err(e) => checks.push(CheckItem {
-                name: "hub_healthz".into(),
-                ok: false,
-                detail: format!("unreachable: {e}"),
-            }),
+            Ok(r) if r.status().is_success() => checks.push(CheckItem::new(
+                "hub_healthz",
+                Severity::Pass,
+                format!("{hub_url}/healthz returned {}", r.status()),
+            )),
+            Ok(r) => checks.push(CheckItem::new(
+                "hub_healthz",
+                Severity::Failure,
+                format!("{hub_url}/healthz returned {}", r.status()),
+            )),
+            Err(e) => checks.push(CheckItem::new(
+                "hub_healthz",
+                Severity::Failure,
+                format!("unreachable: {e}"),
+            )),
         }
 
         // Probe /ingest/v1/bot-ips so auth validation does not depend on any specific site ID.
@@ -235,21 +264,21 @@ pub async fn run_doctor(
             auth_req = auth_req.header(AUTHORIZATION, format!("Bearer {}", cfg.agent.token));
         }
         match auth_req.send().await {
-            Ok(r) if r.status().is_success() => checks.push(CheckItem {
-                name: "hub_auth".into(),
-                ok: true,
-                detail: "agent token accepted by hub".into(),
-            }),
-            Ok(r) => checks.push(CheckItem {
-                name: "hub_auth".into(),
-                ok: false,
-                detail: format!("hub rejected auth with {}", r.status()),
-            }),
-            Err(e) => checks.push(CheckItem {
-                name: "hub_auth".into(),
-                ok: false,
-                detail: format!("request failed: {e}"),
-            }),
+            Ok(r) if r.status().is_success() => checks.push(CheckItem::new(
+                "hub_auth",
+                Severity::Pass,
+                "agent token accepted by hub".into(),
+            )),
+            Ok(r) => checks.push(CheckItem::new(
+                "hub_auth",
+                Severity::Failure,
+                format!("hub rejected auth with {}", r.status()),
+            )),
+            Err(e) => checks.push(CheckItem::new(
+                "hub_auth",
+                Severity::Failure,
+                format!("request failed: {e}"),
+            )),
         }
     }
 
@@ -263,6 +292,77 @@ pub async fn run_doctor(
     Ok(ok)
 }
 
+fn spool_preflight(path: &Path) -> CheckItem {
+    let (severity, detail) = match missing_spool(path) {
+        Ok(Some(dir)) => (
+            Severity::Pass,
+            format!(
+                "No spool at {}. Directory {} appears writable for this user. No files were created.",
+                path.display(),
+                dir.display()
+            ),
+        ),
+        Ok(None) => (
+            Severity::Warning,
+            format!(
+                "Could not verify whether the agent can create the spool at {}. A missing directory comes before `..`. Use an absolute agent.spool_path without `..` and rerun doctor as the agent user.",
+                path.display()
+            ),
+        ),
+        Err(error) => (
+            Severity::Failure,
+            format!(
+                "Spool path {} failed the access check for this user: {error}",
+                path.display()
+            ),
+        ),
+    };
+    CheckItem::new("agent_spool", severity, detail)
+}
+
+// LocalSpool creates missing ancestors. Check the first existing directory
+// as the invoking user, without probing by creating a file.
+fn missing_spool(path: &Path) -> std::io::Result<Option<&Path>> {
+    use std::io::{Error, ErrorKind};
+    if path.is_symlink() || path.file_name().is_none() {
+        return Err(Error::other("expected a database file path"));
+    }
+    for dir in path.ancestors().skip(1) {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let meta = match dir.metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound && !dir.is_symlink() => {
+                // Walking past unresolved ".." could check an unrelated directory.
+                if matches!(
+                    dir.components().next_back(),
+                    Some(std::path::Component::ParentDir)
+                ) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            result => result?,
+        };
+        if !meta.is_dir() {
+            return Err(Error::other("expected a parent directory"));
+        }
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Access, access};
+            access(dir, Access::WRITE_OK | Access::EXEC_OK)?;
+        }
+        #[cfg(not(unix))]
+        if meta.permissions().readonly() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        return Ok(Some(dir));
+    }
+    Err(ErrorKind::NotFound.into())
+}
+
 fn print_doctor(report: &DoctorReport, json_output: bool) {
     if json_output {
         println!("{}", serde_json::to_string_pretty(report).unwrap());
@@ -271,10 +371,24 @@ fn print_doctor(report: &DoctorReport, json_output: bool) {
     println!(
         "derecho doctor ({:?}): {}",
         report.mode,
-        if report.ok { "OK" } else { "FAILED" }
+        if !report.ok {
+            "FAILED"
+        } else if report
+            .checks
+            .iter()
+            .any(|c| c.severity == Severity::Warning)
+        {
+            "WARNINGS"
+        } else {
+            "OK"
+        }
     );
     for c in &report.checks {
-        let icon = if c.ok { "✓" } else { "✗" };
+        let icon = match c.severity {
+            Severity::Pass => "✓",
+            Severity::Warning => "⚠",
+            Severity::Failure => "✗",
+        };
         println!("  {icon} {:24} {}", c.name, c.detail);
     }
 }
@@ -282,12 +396,17 @@ fn print_doctor(report: &DoctorReport, json_output: bool) {
 // Doctor may run as a different user and in a different directory from
 // the service. Never create or migrate standalone checkpoint files here.
 fn standalone_checkpoints(path: &Path) -> CheckItem {
-    let result = if path.is_relative() {
-        Ok(format!(
-            "Skipped relative path {}. Set an absolute server.db_path to check the service checkpoint database.",
-            path.display()
-        ))
-    } else if matches!(path.try_exists(), Ok(false)) {
+    if path.is_relative() {
+        return CheckItem::new(
+            "standalone_checkpoints",
+            Severity::Warning,
+            format!(
+                "Skipped relative path {}. Set an absolute server.db_path to check the service checkpoint database.",
+                path.display()
+            ),
+        );
+    }
+    let result = if matches!(path.try_exists(), Ok(false)) {
         Ok(format!(
             "Checkpoint database not yet created at {}",
             path.display()
@@ -300,16 +419,55 @@ fn standalone_checkpoints(path: &Path) -> CheckItem {
             })
             .map(|_| format!("Checkpoint table readable at {}", path.display()))
     };
-    CheckItem {
-        name: "standalone_checkpoints".into(),
-        ok: result.is_ok(),
-        detail: result.unwrap_or_else(|e| format!("{}: {e}", path.display())),
-    }
+    CheckItem::new(
+        "standalone_checkpoints",
+        Severity::from_ok(result.is_ok()),
+        result.unwrap_or_else(|e| format!("{}: {e}", path.display())),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_parent_is_a_nonfatal_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/../other/spool.db");
+        let check = spool_preflight(&path);
+        let json = serde_json::to_value(check).unwrap();
+        assert_eq!(json["severity"], "warning");
+        assert_eq!(json["ok"], true);
+        assert!(
+            json["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Could not verify")
+        );
+        assert!(!dir.path().join("missing").exists());
+        std::fs::create_dir(dir.path().join("missing")).unwrap();
+        assert_eq!(spool_preflight(&path).severity, Severity::Pass);
+    }
+
+    #[test]
+    fn spool_preflight_checks_existing_ancestor_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("missing/spool.db");
+        assert_eq!(missing_spool(&nested).unwrap(), Some(dir.path()));
+        assert!(!dir.path().join("missing").exists());
+        let file = dir.path().join("file");
+        std::fs::File::create(&file).unwrap();
+        assert!(missing_spool(&file.join("spool.db")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            if rustix::fs::access(dir.path(), rustix::fs::Access::WRITE_OK).is_err() {
+                assert!(missing_spool(&nested).is_err());
+            }
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
 
     #[test]
     fn standalone_check_does_not_initialize_the_database() {

@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use derecho::agent::{run_agent, run_standalone_tailers};
 use derecho::cli::{
     doctor::run_doctor,
+    health,
     query::run_query,
     snippet::print_snippet,
     upgrade::{UpgradeOptions, run_upgrade},
@@ -685,17 +686,18 @@ async fn run_hub(cfg: Config, with_local_tailers: bool) -> anyhow::Result<()> {
 struct StatusReport {
     mode: Mode,
     spool_depth: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<health::Queue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection_error: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<health::Source>,
     agents: Vec<derecho_core::storage::query::AgentStatus>,
 }
 
 fn run_status(cfg: &Config, json_output: bool) -> anyhow::Result<()> {
-    let spool_depth = if cfg.mode == Mode::Agent && cfg.agent.spool_path.exists() {
-        let spool =
-            derecho::agent::spool::LocalSpool::open(&cfg.agent.spool_path, cfg.agent.spool_max_mb)?;
-        Some(spool.depth()?)
-    } else {
-        None
-    };
+    let local = health::snapshot(cfg);
+    let spool_depth = local.queue.as_ref().map(|q| q.pending);
 
     let agents =
         if matches!(cfg.mode, Mode::Standalone | Mode::Server) && cfg.server.db_path.exists() {
@@ -708,6 +710,9 @@ fn run_status(cfg: &Config, json_output: bool) -> anyhow::Result<()> {
     let report = StatusReport {
         mode: cfg.mode,
         spool_depth,
+        queue: local.queue,
+        collection_error: local.database_error,
+        sources: local.sources,
         agents,
     };
     if json_output {
@@ -715,8 +720,19 @@ fn run_status(cfg: &Config, json_output: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     println!("derecho status ({:?})", report.mode);
-    if let Some(depth) = report.spool_depth {
-        println!("  Local spool depth: {depth}");
+    if let Some(err) = &report.collection_error {
+        println!("  Collection diagnostics incomplete: {err}");
+    }
+    if let Some(queue) = report.queue {
+        println!("  Local spool: {}", queue.detail());
+    } else if cfg.mode == Mode::Agent && report.collection_error.is_none() {
+        println!("  No local spool at {}", cfg.agent.spool_path.display());
+    }
+    for source in report.sources {
+        source.print();
+    }
+    if cfg.mode == Mode::Agent {
+        return Ok(());
     }
     if report.agents.is_empty() {
         println!("  Connected agents:  0");
@@ -727,6 +743,25 @@ fn run_status(cfg: &Config, json_output: bool) -> anyhow::Result<()> {
                 "    - {} (v{}, spool={}, events={})",
                 a.agent_id, a.version, a.spool_depth, a.events_total
             );
+            if !derecho_core::wire::is_edge_agent(&a.agent_id, &a.version) {
+                let (_, note) = derecho_core::delivery::notice(
+                    a.health.as_ref(),
+                    a.health_received_ts,
+                    chrono::Utc::now().timestamp(),
+                );
+                let stamp = |t| {
+                    chrono::DateTime::from_timestamp(t, 0)
+                        .map(|d| d.to_rfc3339())
+                        .unwrap_or_else(|| "unknown".into())
+                };
+                println!(
+                    "      Contact {} · last delivery {} · {note}",
+                    stamp(a.last_seen_ts),
+                    a.last_delivery_ts
+                        .map(stamp)
+                        .unwrap_or_else(|| "unknown".into())
+                );
+            }
         }
     }
     Ok(())
