@@ -15,6 +15,39 @@ const CATALOG_REFRESH_TTL: Duration = Duration::from_secs(3_600);
 const SITES_REFRESH_TTL: Duration = Duration::from_secs(60);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 
+// A hub can answer before its first fetch finishes. Retry promptly then
+// back off to the old five-minute interval for permanently offline hubs.
+#[derive(Default)]
+struct BotIpSchedule {
+    due: Option<Instant>,
+    empty_retry: Duration,
+}
+
+impl BotIpSchedule {
+    fn schedule(&mut self, now: Instant, installed: bool) -> Instant {
+        let delay = if installed {
+            self.empty_retry = Duration::ZERO;
+            BOT_IP_REFRESH_TTL
+        } else {
+            self.empty_retry =
+                (self.empty_retry * 2).clamp(Duration::from_secs(2), Duration::from_secs(300));
+            self.empty_retry
+        };
+        let deadline = now + delay;
+        self.due = Some(deadline);
+        deadline
+    }
+}
+
+fn startup_retry_allowed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.is_connect()
+            || e.status().is_some_and(|status| {
+                status.is_server_error() || status == reqwest::StatusCode::UNAUTHORIZED
+            })
+    })
+}
+
 pub struct HubShipper {
     client: Client,
     hub_url: String,
@@ -22,7 +55,8 @@ pub struct HubShipper {
     agent_id: String,
     batch_size: usize,
     last_synced: Mutex<HashMap<(String, i32), Instant>>,
-    next_bot_ip_sync: Mutex<Option<Instant>>,
+    bot_ip_schedule: Mutex<BotIpSchedule>,
+    first_salt: tokio::sync::Notify,
     ip_cache: std::path::PathBuf,
     next_catalog_sync: Mutex<Option<Instant>>,
     next_sites_sync: Mutex<Option<Instant>>,
@@ -45,7 +79,8 @@ impl HubShipper {
             agent_id: cfg.agent_id.clone(),
             batch_size: cfg.batch_size.max(1),
             last_synced: Mutex::new(HashMap::new()),
-            next_bot_ip_sync: Mutex::new(None),
+            bot_ip_schedule: Mutex::default(),
+            first_salt: tokio::sync::Notify::new(),
             next_catalog_sync: Mutex::new(None),
             next_sites_sync: Mutex::new(None),
             last_contact: Mutex::new(None),
@@ -86,6 +121,9 @@ impl HubShipper {
         }
 
         let mut guard = self.last_synced.lock().expect("salt sync lock poisoned");
+        if guard.is_empty() {
+            self.first_salt.notify_one();
+        }
         guard.retain(|(_, d), _| *d >= day);
         guard.insert((body.site_id, body.day), Instant::now());
         Ok(())
@@ -93,16 +131,48 @@ impl HubShipper {
 
     /// Refresh crawler IP ranges from the hub, keeping valid feeds on partial failure.
     pub async fn sync_bot_ips(&self) -> anyhow::Result<()> {
-        {
-            let guard = self
-                .next_bot_ip_sync
-                .lock()
-                .expect("bot_ip sync lock poisoned");
-            if let Some(deadline) = *guard
-                && Instant::now() < deadline
-            {
-                return Ok(());
+        self.sync_bot_ips_if_due().await.map(|_| ())
+    }
+
+    pub(super) async fn refresh_bot_ips(&self) {
+        let mut startup = true;
+        loop {
+            match self.sync_bot_ips_if_due().await {
+                Ok(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                Err(e) => {
+                    tracing::debug!(error = %e, "AI crawler IP sync deferred");
+                    // On simultaneous startup the first request can race hub
+                    // readiness or token provisioning. A successful salt fetch
+                    // proves authenticated contact. Shorten at most one wait.
+                    let wait = Duration::from_secs(30);
+                    if startup && startup_retry_allowed(&e) {
+                        if tokio::time::timeout(wait, self.first_salt.notified())
+                            .await
+                            .is_err()
+                        {
+                            // A slow hub may still be offline. Keep listening for
+                            // first contact while retrying at the normal interval.
+                            continue;
+                        }
+                    } else {
+                        tokio::time::sleep(wait).await;
+                    }
+                }
             }
+            startup = false;
+        }
+    }
+
+    async fn sync_bot_ips_if_due(&self) -> anyhow::Result<Instant> {
+        let schedule = || {
+            self.bot_ip_schedule
+                .lock()
+                .expect("bot_ip sync lock poisoned")
+        };
+        if let Some(deadline) = schedule().due
+            && Instant::now() < deadline
+        {
+            return Ok(deadline);
         }
         let url = format!("{}/ingest/v1/bot-ips", self.hub_url);
         let mut req = self.client.get(&url);
@@ -111,21 +181,11 @@ impl HubShipper {
         }
         let resp = req.send().await?.error_for_status()?;
         let body: derecho_core::botip::BotIpFeedPayload = resp.json().await?;
-        let next_deadline = if derecho_core::botip::install_payload(body) > 0 {
-            if let Err(e) = derecho_core::botip::save_cache(&self.ip_cache) {
-                tracing::warn!(error=%e,"cannot cache bot ranges");
-            }
-            Instant::now() + BOT_IP_REFRESH_TTL
-        } else {
-            // Back off for 5 minutes when hub has no dynamic ranges yet (e.g. air-gapped or boot)
-            // instead of polling on every 2s flush tick.
-            Instant::now() + Duration::from_secs(300)
-        };
-        *self
-            .next_bot_ip_sync
-            .lock()
-            .expect("bot_ip sync lock poisoned") = Some(next_deadline);
-        Ok(())
+        let installed = derecho_core::botip::install_payload(body) > 0;
+        if installed && let Err(e) = derecho_core::botip::save_cache(&self.ip_cache) {
+            tracing::warn!(error=%e,"cannot cache bot ranges");
+        }
+        Ok(schedule().schedule(Instant::now(), installed))
     }
 
     /// Fetch the hub's active agent catalog (`GET /ingest/v1/catalog`) and hot-swap it locally
@@ -349,5 +409,27 @@ impl HubShipper {
         }
         *self.last_contact.lock().expect("heartbeat lock poisoned") = Some(Instant::now());
         Ok(ack.accepted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_feed_backoff_caps_and_resets_after_success() {
+        let mut schedule = BotIpSchedule::default();
+        let mut now = Instant::now();
+        for seconds in [2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+            let next = schedule.schedule(now, false);
+            assert_eq!(next - now, Duration::from_secs(seconds));
+            now = next;
+        }
+        let refreshed = schedule.schedule(now, true);
+        assert_eq!(refreshed - now, Duration::from_secs(1800));
+        assert_eq!(
+            schedule.schedule(refreshed, false) - refreshed,
+            Duration::from_secs(2)
+        );
     }
 }

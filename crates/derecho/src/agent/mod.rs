@@ -231,7 +231,9 @@ pub async fn run_agent(
         _ = collect => unreachable!(),
         _ = report => unreachable!(),
         _ = refresh_routes(&config, &live_config, &shipper, &salts, ready, poll_interval) => unreachable!(),
-        _ = refresh_feeds(&shipper) => unreachable!(),
+        // A slow catalog request must not hold up cold-start IP retries.
+        _ = shipper.refresh_bot_ips() => unreachable!(),
+        _ = refresh_catalog(&shipper) => unreachable!(),
         _ = deliver(&shipper, &spool, config.agent.batch_size.max(1), poll_interval) => unreachable!(),
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), shipper.ship_events(&spool)).await;
@@ -299,11 +301,8 @@ async fn refresh_routes(
     }
 }
 
-async fn refresh_feeds(shipper: &HubShipper) {
+async fn refresh_catalog(shipper: &HubShipper) {
     loop {
-        if let Err(e) = shipper.sync_bot_ips().await {
-            tracing::debug!(error = %e, "AI crawler IP sync deferred");
-        }
         if let Err(e) = shipper.sync_catalog().await {
             tracing::debug!(error = %e, "agent catalog sync deferred");
         }
