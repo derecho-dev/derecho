@@ -14,7 +14,7 @@
   <a href="https://derecho.dev/docs">Docs</a> ·
   <a href="https://app.derecho.dev/register">Cloud (Private Beta)</a> ·
   <a href="https://discord.gg/YXCxhnuVNZ">Discord</a> ·
-  <a href="https://github.com/gig3m/derecho/releases">Releases</a>
+  <a href="https://github.com/derecho-dev/derecho/releases">Releases</a>
 </p>
 
 <br />

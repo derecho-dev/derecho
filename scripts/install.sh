@@ -7,7 +7,7 @@ set -eu
 
 BASE_HOST="${DERECHO_BASE_URL:-https://dl.derecho.dev}"
 SOURCE="${DERECHO_SOURCE:-r2}"
-REPO="${DERECHO_REPO:-gig3m/derecho}"
+REPO="${DERECHO_REPO:-derecho-dev/derecho}"
 VERSION="${DERECHO_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 MINISIGN_PUBKEY="RWT8dXA4/njl9tHs0BOVi3HDSI5IJFrBwfCBg0quA3GS5VR5T6JPi5h5"

@@ -12,7 +12,7 @@ use std::time::Duration;
 /// `derecho` release artifacts.
 pub const MINISIGN_PUBLIC_KEY: &str = "RWT8dXA4/njl9tHs0BOVi3HDSI5IJFrBwfCBg0quA3GS5VR5T6JPi5h5";
 pub const DEFAULT_DL_BASE: &str = "https://dl.derecho.dev";
-pub const DEFAULT_GH_REPO: &str = "gig3m/derecho";
+pub const DEFAULT_GH_REPO: &str = "derecho-dev/derecho";
 const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
