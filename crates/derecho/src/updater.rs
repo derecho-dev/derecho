@@ -171,11 +171,17 @@ pub async fn update_geoip_files(
         GeoIpResolver::open_with_asn(&validate_city, Some(&validate_asn))
     })
     .await?;
-    if let Err(e) = validated {
-        let _ = std::fs::remove_file(&city_tmp);
-        let _ = std::fs::remove_file(&asn_tmp);
-        anyhow::bail!("downloaded mmdb failed validation: {e}");
-    }
+    let resolver = match validated {
+        Ok(resolver) if resolver.has_asn() => resolver,
+        result => {
+            let _ = std::fs::remove_file(&city_tmp);
+            let _ = std::fs::remove_file(&asn_tmp);
+            match result {
+                Err(e) => anyhow::bail!("downloaded mmdb failed validation: {e}"),
+                Ok(_) => anyhow::bail!("downloaded ASN database failed validation"),
+            }
+        }
+    };
 
     std::fs::rename(&city_tmp, geo_path)?;
     std::fs::rename(&asn_tmp, &resolved_asn)?;
@@ -183,14 +189,7 @@ pub async fn update_geoip_files(
         let _ = std::fs::write(parent.join(GEOIP_STAMP_FILE), format!("{ym}\n"));
     }
 
-    // Re-open mmap against the final renamed paths.
-    let final_city = geo_path.to_path_buf();
-    let final_asn = resolved_asn;
-    let resolver = tokio::task::spawn_blocking(move || {
-        GeoIpResolver::open_with_asn(&final_city, Some(&final_asn))
-    })
-    .await??;
-
+    // Keep the validated snapshots, independent of either path after rename.
     Ok(Some((resolver, ym)))
 }
 
@@ -425,6 +424,46 @@ pub async fn refresh_signer_key_directories(cache_path: Option<&Path>) -> anyhow
     Ok(updated_total)
 }
 
+/// Only log polling waits. No raw IP is retained for later reclassification.
+pub async fn wait_for_ranges() {
+    let mut waited = false;
+    let mut next_warning = tokio::time::Instant::now();
+    loop {
+        let missing = derecho_core::botip::missing_required_ranges();
+        if missing.is_empty() {
+            if waited {
+                tracing::info!("crawler ranges ready; resuming log collection");
+            }
+            return;
+        }
+        waited = true;
+        if tokio::time::Instant::now() >= next_warning {
+            tracing::warn!(
+                ?missing,
+                "log collection paused pending fresh crawler IP ranges; check upstream and retain unread logs"
+            );
+            next_warning = tokio::time::Instant::now() + Duration::from_secs(60);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn refresh_ip_cache(ip_cache: Option<&std::path::Path>) {
+    match refresh_ai_crawler_ips().await {
+        Ok(n) => {
+            tracing::info!(cidrs = n, "refreshed official AI crawler IP ranges");
+            if let Some(path) = ip_cache
+                && let Err(e) = derecho_core::botip::save_cache(path)
+            {
+                tracing::warn!(error=%e,"cannot cache IP ranges");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "AI crawler IP refresh failed; keeping fallback ranges")
+        }
+    }
+}
+
 /// Spawn a four-hour background loop that refreshes the signed agent catalog feed (when enabled),
 /// triggers automatic reclassification when `catalog_version` advances, refreshes Web Bot Auth
 /// key directories for catalog signers, and refreshes official AI crawler IP feeds on the hub.
@@ -445,6 +484,25 @@ pub fn spawn_catalog_and_ip_refresher(
     let keys_cache_path = cache_path
         .as_ref()
         .and_then(|p| p.parent().map(|dir| dir.join("signer-keys.json")));
+    // Range retries must not wait for catalog or signer network requests.
+    let changed = std::sync::Arc::new(tokio::sync::Notify::new());
+    let wake = changed.clone();
+    tokio::spawn(async move {
+        let mut schedule = derecho_core::botip::HubRefresh::default();
+        loop {
+            refresh_ip_cache(ip_cache.as_deref()).await;
+            let deadline = tokio::time::Instant::now() + schedule.next_delay();
+            loop {
+                tokio::select! {
+                    _ = wake.notified() => break,
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        if schedule.lost_coverage() { break; }
+                    }
+                }
+            }
+        }
+    });
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(10)).await;
         loop {
@@ -452,6 +510,8 @@ pub fn spawn_catalog_and_ip_refresher(
                 match refresh_catalog_feed(&url, cache_path.as_deref()).await {
                     Ok(res) => {
                         if res.updated {
+                            // The new catalog may have added or changed a feed.
+                            changed.notify_one();
                             tracing::info!(
                                 version = %res.version,
                                 hash_changed = res.classification_hash_changed,
@@ -485,19 +545,6 @@ pub fn spawn_catalog_and_ip_refresher(
                 Ok(_) => {}
                 Err(e) => {
                     tracing::debug!(error = %e, "Web Bot Auth signer key refresh deferred")
-                }
-            }
-            match refresh_ai_crawler_ips().await {
-                Ok(n) => {
-                    tracing::info!(cidrs = n, "refreshed official AI crawler IP ranges");
-                    if let Some(path) = &ip_cache
-                        && let Err(e) = derecho_core::botip::save_cache(path)
-                    {
-                        tracing::warn!(error=%e,"cannot cache IP ranges");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "AI crawler IP refresh failed; keeping fallback ranges")
                 }
             }
             tokio::time::sleep(Duration::from_secs(4 * 3600)).await;

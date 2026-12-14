@@ -6,10 +6,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-authors = ["Kyle Arrington"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -19,19 +18,20 @@ axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = { version = "2", default-features = false }
+ed25519-dalek = { version = "3", default-features = false }
 hex = "0.4"
-maxminddb = { version = "0.24", features = ["mmap"] }
+maxminddb = "0.27"
+memmap2 = "0.9"
 mime_guess = "2"
 minisign-verify = "0.2"
 r2d2 = "0.8"
-r2d2_sqlite = "0.25"
+r2d2_sqlite = "0.36"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"

@@ -12,6 +12,7 @@ ed25519-dalek.workspace = true
 hex.workspace = true
 ipnet = "2"
 maxminddb.workspace = true
+memmap2.workspace = true
 minisign-verify.workspace = true
 r2d2.workspace = true
 r2d2_sqlite.workspace = true
@@ -20,11 +21,9 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tokio = { version = "1", features = ["sync"] }
 tracing.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

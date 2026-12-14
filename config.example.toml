@@ -22,7 +22,8 @@ agent_tokens = ["drcho_agt_replace_me"]
 # Optional trusted reverse-proxy CIDRs (loopback & Unix sockets are always trusted).
 # trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12"]
 
-# Offline DB-IP City Lite + ASN Lite databases (memory-mapped).
+# Offline DB-IP City Lite + ASN Lite databases. Allow disk space for a private
+# snapshot per process, with old and new snapshots overlapping during reload.
 # When `auto_update_geoip = true` (default), derecho checks monthly and hot-reloads with zero restart.
 geoip_db_path = "/var/lib/derecho/dbip-city-lite.mmdb"
 # asn_db_path = "/var/lib/derecho/dbip-asn-lite.mmdb" # auto-detected as sibling if omitted

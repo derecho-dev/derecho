@@ -353,6 +353,12 @@ const MIGRATIONS: &[(i64, &str)] = &[
         CREATE INDEX IF NOT EXISTS idx_raw_evidence ON raw_events(site_id,ts)
         WHERE traffic_kind='ai_crawler' OR basis='impersonated' OR signature IS NOT NULL;",
     ),
+    // A negative site-wide source lookup must not visit every browser event.
+    (
+        18,
+        "CREATE INDEX IF NOT EXISTS idx_raw_server_ts ON raw_events(site_id,ts)
+         WHERE source IN ('server','hybrid');",
+    ),
 ];
 
 pub fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {

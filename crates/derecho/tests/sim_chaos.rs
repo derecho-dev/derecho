@@ -111,6 +111,7 @@ async fn wait_for_events(
 
 #[tokio::test]
 async fn sim_multi_agent_load_balanced_and_multi_site() {
+    support::warm_ranges();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("hub.db");
     let sites = vec![
@@ -282,6 +283,7 @@ async fn sim_multi_agent_load_balanced_and_multi_site() {
 
 #[tokio::test]
 async fn sim_log_rotation_over_poll_cap_zero_loss() {
+    support::warm_ranges();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("hub.db");
     let log_path = dir.path().join("access.log");
@@ -384,6 +386,7 @@ async fn sim_log_rotation_over_poll_cap_zero_loss() {
 
 #[tokio::test]
 async fn sim_hub_outage_spool_recovery() {
+    support::warm_ranges();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("hub.db");
     let spool_path = dir.path().join("outage-spool.db");
@@ -695,6 +698,7 @@ async fn retry_mixed_versions() {
 
 #[tokio::test]
 async fn blocked_hub_requests_do_not_stop_local_polling_or_shutdown() {
+    support::warm_ranges();
     use axum::{
         Router,
         routing::{get, post},
@@ -770,3 +774,5 @@ async fn blocked_hub_requests_do_not_stop_local_polling_or_shutdown() {
     }
     assert_eq!(recovered, ["/pending/1", "/pending/2"]);
 }
+
+mod support;

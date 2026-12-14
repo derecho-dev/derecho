@@ -416,6 +416,59 @@ mod tests {
     }
 
     #[test]
+    fn server_index_upgrades_existing_sites_and_skips_browser_only_rows() {
+        let db = fixture();
+        db.execute_batch(
+            "DROP INDEX idx_raw_server_ts;
+            DELETE FROM schema_migrations WHERE version=18;
+            INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source)
+            VALUES ('js',3601,zeroblob(16),'/',200,'bot','js'),
+                   ('logs',3601,zeroblob(16),'/',404,'bot','server');",
+        )
+        .unwrap();
+        apply_migrations(&db).unwrap();
+        apply_migrations(&db).unwrap();
+        assert!(!recent_sources(&db, "js", 7199).unwrap().server);
+        assert!(recent_sources(&db, "logs", 7199).unwrap().server);
+        let plan:String = db.query_row(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM raw_events WHERE site_id=?1 AND ts BETWEEN ?2 AND ?3
+                AND source IN ('server','hybrid')",
+            params!["js",0,7199], |r| r.get(3)).unwrap();
+        assert!(plan.contains("idx_raw_server_ts"), "{plan}");
+    }
+
+    #[test]
+    fn quiet_day_preserves_recent_sources_without_changing_window_counts() {
+        let db = fixture();
+        let now = 3 * 86400;
+        db.execute("INSERT INTO stats_hourly(site_id,hour_ts,path,pageviews,server_only_views) VALUES ('a',?1,'/',65,65)",[now-3600]).unwrap();
+        let report =
+            query_site_report_auto(&db, "a", now - 86400, now, 5, &ReportFilter::default(), &[])
+                .unwrap();
+        assert!(!report.readership.has_browser);
+        assert_eq!(report.overview.server_only_views, 65);
+        let (cards, _) = query_fleet_overview(&db, &["a".to_string()], now - 86400, now).unwrap();
+        assert_eq!(
+            cards[0].recent_sources,
+            RecentSources {
+                browser: true,
+                server: true
+            }
+        );
+        assert_eq!(
+            recent_sources(&db, "other", now).unwrap(),
+            RecentSources::default()
+        );
+        assert_eq!(
+            recent_sources(&db, "a", 32 * 86400).unwrap(),
+            RecentSources {
+                browser: false,
+                server: true
+            }
+        );
+    }
+
+    #[test]
     fn fleet_and_dashboard_include_server_errors_in_coverage() {
         let db = fixture();
         db.execute(

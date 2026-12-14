@@ -92,6 +92,47 @@ pub struct BotIpFeedPayload {
     pub strict: Vec<String>,
 }
 
+/// A partial refresh may still be usable when the remaining strict feeds
+/// are fresh in cache. Bundled ranges cannot disprove a crawler claim.
+pub fn missing_required_ranges() -> Vec<String> {
+    let Some(mut names) = crate::agents::required_address_feeds() else {
+        return vec!["catalog unavailable".into()];
+    };
+    let now = chrono::Utc::now().timestamp();
+    if let Ok(table) = TABLE.read() {
+        names.retain(|name| !table.0.get(name).is_some_and(|feed| feed.fresh(now)));
+    }
+    names
+}
+
+pub fn has_fresh_ranges() -> bool {
+    missing_required_ranges().is_empty()
+}
+
+/// Hubs refresh every four hours when complete. Recheck readiness during
+/// that interval so an expired feed or a catalog addition wakes the fetcher.
+#[derive(Default)]
+pub struct HubRefresh {
+    retry_secs: u64,
+}
+
+impl HubRefresh {
+    pub fn next_delay(&mut self) -> std::time::Duration {
+        let secs = if has_fresh_ranges() {
+            self.retry_secs = 0;
+            4 * 3600
+        } else {
+            self.retry_secs = (self.retry_secs * 2).clamp(2, 300);
+            self.retry_secs
+        };
+        std::time::Duration::from_secs(secs)
+    }
+
+    pub fn lost_coverage(&self) -> bool {
+        self.retry_secs == 0 && !has_fresh_ranges()
+    }
+}
+
 pub fn install_payload(payload: BotIpFeedPayload) -> usize {
     TABLE
         .write()

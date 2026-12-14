@@ -138,7 +138,14 @@ impl HubShipper {
         let mut startup = true;
         loop {
             match self.sync_bot_ips_if_due().await {
-                Ok(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                Ok(deadline) => {
+                    tokio::time::sleep_until(
+                        deadline
+                            .min(Instant::now() + Duration::from_secs(30))
+                            .into(),
+                    )
+                    .await
+                }
                 Err(e) => {
                     tracing::debug!(error = %e, "AI crawler IP sync deferred");
                     // On simultaneous startup the first request can race hub
@@ -169,10 +176,14 @@ impl HubShipper {
                 .lock()
                 .expect("bot_ip sync lock poisoned")
         };
-        if let Some(deadline) = schedule().due
-            && Instant::now() < deadline
         {
-            return Ok(deadline);
+            let state = schedule();
+            if let Some(deadline) = state.due
+                && (!state.empty_retry.is_zero() || derecho_core::botip::has_fresh_ranges())
+                && Instant::now() < deadline
+            {
+                return Ok(deadline);
+            }
         }
         let url = format!("{}/ingest/v1/bot-ips", self.hub_url);
         let mut req = self.client.get(&url);
@@ -185,7 +196,10 @@ impl HubShipper {
         if installed && let Err(e) = derecho_core::botip::save_cache(&self.ip_cache) {
             tracing::warn!(error=%e,"cannot cache bot ranges");
         }
-        Ok(schedule().schedule(Instant::now(), installed))
+        Ok(schedule().schedule(
+            Instant::now(),
+            installed && derecho_core::botip::has_fresh_ranges(),
+        ))
     }
 
     /// Fetch the hub's active agent catalog (`GET /ingest/v1/catalog`) and hot-swap it locally

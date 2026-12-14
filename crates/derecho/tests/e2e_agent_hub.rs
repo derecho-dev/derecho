@@ -22,10 +22,7 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
     std::fs::File::create(&log_path).unwrap();
 
     // A strict negative requires a fresh operator feed, never just bundled ranges.
-    derecho_core::botip::update_dynamic_bot_ips(
-        std::collections::HashMap::from([("GPTBot".into(), vec!["20.171.206.0/24".into()])]),
-        chrono::Utc::now().timestamp(),
-    );
+    support::warm_ranges();
     // 1. Start derecho server on an ephemeral port.
     let mut server_cfg = Config {
         mode: Mode::Server,
@@ -1040,3 +1037,5 @@ async fn agent_catalog_hot_swaps_and_syncs_to_agent_without_restart() {
     let _: AgentCatalog = derecho_core::agents::current_catalog();
     srv.abort();
 }
+
+mod support;

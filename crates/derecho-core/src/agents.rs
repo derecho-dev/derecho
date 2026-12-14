@@ -907,6 +907,21 @@ pub fn lookup_by_signer(signer: &str) -> Option<AgentEntry> {
     Some(guard.compiled.agents[idx].entry.clone())
 }
 
+/// Take a single catalog snapshot before consulting the IP table.
+pub(crate) fn required_address_feeds() -> Option<Vec<String>> {
+    let guard = ACTIVE_CATALOG.read().ok()?;
+    Some(
+        guard
+            .compiled
+            .agents
+            .iter()
+            .map(|a| &a.entry)
+            .filter(|e| e.address_feed.is_some() && e.address_policy == AddressPolicy::Strict)
+            .map(|e| e.name.clone())
+            .collect(),
+    )
+}
+
 /// Return all `(agent_name, feed_url)` pairs declared in the active catalog.
 pub fn address_feeds() -> Vec<(String, String)> {
     let Ok(guard) = ACTIVE_CATALOG.read() else {

@@ -143,11 +143,15 @@ pub async fn run_agent(
             .await
             .is_err()
         {
-            tracing::warn!(
-                "hub startup sync still pending; collecting with available routes and salts"
-            );
+            tracing::warn!("hub route and salt sync still pending");
         }
         loop {
+            if !config.agent.sources.is_empty() {
+                if !derecho_core::botip::has_fresh_ranges() {
+                    first_poll.notify_one();
+                }
+                crate::updater::wait_for_ranges().await;
+            }
             let active_cfg = live_config
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
@@ -383,6 +387,7 @@ pub async fn run_standalone_tailers(
     let interval = Duration::from_millis(config.agent.flush_interval_ms.clamp(200, 10_000));
 
     loop {
+        crate::updater::wait_for_ranges().await;
         let active_geo = geo.load();
         let mut tick_cfg = (*config).clone();
         tick_cfg.sites = catalog.site_configs();

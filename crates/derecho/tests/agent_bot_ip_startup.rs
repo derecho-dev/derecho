@@ -48,6 +48,18 @@ async fn agent_recovers_from_empty_ranges_even_while_catalog_is_stalled() {
     cfg.agent.hub_url = format!("http://{}", listener.local_addr().unwrap());
     cfg.agent.spool_path = temp.path().join("spool.db");
     cfg.agent.auto_update_geoip = false;
+    let log = temp.path().join("access.json");
+    let ts = chrono::Utc::now().timestamp();
+    std::fs::write(&log, format!(r#"{{"ts":{ts},"host":"example.com","method":"GET","uri":"/docs","status":200,"bytes":500,"ip":"203.0.113.77","ua":"GPTBot/1.2","referer":"-"}}
+"#)).unwrap();
+    cfg.agent
+        .sources
+        .push(derecho_core::config::LogSourceConfig {
+            path: log.clone(),
+            format: derecho_core::config::LogFormat::NginxJson,
+            default_site_id: "default".into(),
+        });
+    let spool = derecho::agent::spool::LocalSpool::open(&cfg.agent.spool_path, 1).unwrap();
     let config = Arc::new(cfg);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
@@ -57,11 +69,14 @@ async fn agent_recovers_from_empty_ranges_even_while_catalog_is_stalled() {
             "/ingest/v1/bot-ips",
             get(move || async move {
                 let mut payload = BotIpFeedPayload::default();
-                if seen.fetch_add(1, Ordering::SeqCst) > 0 {
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                if attempt > 0 {
                     payload.updated_ts = Some(chrono::Utc::now().timestamp());
-                    payload
-                        .ranges
-                        .insert("GPTBot".into(), vec!["192.0.2.0/24".into()]);
+                    for (name, _) in derecho_core::agents::address_feeds() {
+                        if attempt > 1 || name != "GPTBot" {
+                            payload.ranges.insert(name, vec!["192.0.2.0/24".into()]);
+                        }
+                    }
                 }
                 Json(payload)
             }),
@@ -88,10 +103,34 @@ async fn agent_recovers_from_empty_ranges_even_while_catalog_is_stalled() {
     })
     .await
     .expect("agent should retry before the stalled catalog times out");
+    // Beyond the old four-second deadline, all feeds except GPTBot are fresh.
+    tokio::time::sleep(Duration::from_millis(2400)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(spool.depth().unwrap(), 0);
+    assert_eq!(spool.get_checkpoint(log.to_str().unwrap()).unwrap(), None);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !derecho_core::botip::has_fresh_ranges() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("partial response must trigger another prompt retry");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         crawler(&config),
         (TrafficKind::Bot, Some(ClassificationBasis::Impersonated))
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while spool.depth().unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("first backlog should be collected");
+    let batch = spool.claim_batch(10).unwrap();
+    assert_eq!(
+        batch.rows[0].1.basis,
+        Some(ClassificationBasis::Impersonated)
     );
     stop.send(true).unwrap();
     agent.await.unwrap().unwrap();

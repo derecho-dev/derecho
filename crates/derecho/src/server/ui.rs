@@ -940,7 +940,7 @@ async fn render_overview(
         if probe.is_some_and(|p| p.installed && !p.matched_site) {
             misconfigured_djs_sites.push(c.site_id.clone());
         }
-        let djs_installed = probe_installed || has_browser_data;
+        let djs_installed = probe_installed || c.recent_sources.browser;
         if djs_installed {
             sites_with_djs_installed += 1;
         }
@@ -966,61 +966,36 @@ async fn render_overview(
             quiet_sites.push(c.site_id.clone());
         }
 
-        // Capture mode badge for the card (plain mode label; exact counts & log-match rate in tooltip)
+        let (label, class) = match (c.recent_sources.browser, c.recent_sources.server) {
+            (true, true) => ("Hybrid", "cap-hybrid"),
+            (true, false) => ("Browser", "cap-js"),
+            (false, _) if probe_installed => ("d.js ready", "cap-hybrid"),
+            (false, true) => {
+                log_only_sites.push(c.site_id.clone());
+                ("Logs only", "cap-server")
+            }
+            (false, false) => ("No data", "cap-quiet"),
+        };
+        let capture_badge_label = label.to_string();
+        let capture_badge_class = class.to_string();
         let verified_pv = c.overview.hybrid_views + c.overview.js_only_views;
-        let total_capture_pv = verified_pv + c.overview.server_only_views;
-        let (capture_badge_label, capture_badge_class, capture_tooltip) = if total_capture_pv == 0 {
-            (
-                "No views".to_string(),
-                "cap-quiet".to_string(),
-                "No human pageviews in this window".to_string(),
-            )
-        } else if c.overview.hybrid_views > 0 {
-            let match_pct = ((c.overview.hybrid_views as f64 / verified_pv.max(1) as f64) * 100.0)
-                .round() as i64;
-            (
-                "Hybrid".to_string(),
-                "cap-hybrid".to_string(),
-                format!(
-                    "{} log + browser ({match_pct}% log-matched), {} browser-only, {} unverified log",
-                    c.overview.hybrid_views, c.overview.js_only_views, c.overview.server_only_views
-                ),
-            )
-        } else if c.overview.js_only_views > 0 && c.overview.server_only_views == 0 {
-            (
-                "Browser".to_string(),
-                "cap-js".to_string(),
-                format!(
-                    "{} browser-script pageviews (no log agent)",
-                    c.overview.js_only_views
-                ),
-            )
-        } else if verified_pv > 0 {
-            (
-                "Browser".to_string(),
-                "cap-js".to_string(),
-                format!(
-                    "{} browser-only, {} unverified log",
-                    c.overview.js_only_views, c.overview.server_only_views
-                ),
-            )
-        } else if probe_installed {
-            (
-                "d.js ready".to_string(),
-                "cap-hybrid".to_string(),
-                "d.js verified in site HTML (0 browser visits in this window)".to_string(),
+        let match_rate = if verified_pv > 0 {
+            format!(
+                " ({:.0}% log-matched)",
+                100.0 * c.overview.hybrid_views as f64 / verified_pv as f64
             )
         } else {
-            log_only_sites.push(c.site_id.clone());
-            (
-                "Logs only".to_string(),
-                "cap-server".to_string(),
-                format!(
-                    "{} server-log views (no d.js script detected)",
-                    c.overview.server_only_views
-                ),
-            )
+            String::new()
         };
+        let scope = if label == "d.js ready" {
+            "Script detected in HTML. No browser views in the last 30 days."
+        } else {
+            "Sources observed in the last 30 days."
+        };
+        let capture_tooltip = format!(
+            "{scope} Selected period: {} log + browser{match_rate}, {} browser-only, {} unverified log",
+            c.overview.hybrid_views, c.overview.js_only_views, c.overview.server_only_views
+        );
 
         // Agent summary for this site
         let (agent_summary, agent_last_seen, agent_state) = if let Some(first) = c.agents.first() {

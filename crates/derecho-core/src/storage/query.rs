@@ -2595,9 +2595,39 @@ pub struct AgentHealthRow {
     pub sites: Vec<String>,
 }
 
+/// Sitewide sources seen in the last 720 hourly buckets. For badges only.
+/// Never use this to select an analytics denominator or infer tracker health.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RecentSources {
+    pub browser: bool,
+    pub server: bool,
+}
+
+pub fn recent_sources(
+    conn: &Connection,
+    site_id: &str,
+    now: i64,
+) -> rusqlite::Result<RecentSources> {
+    let from = now - now.rem_euclid(3600) - 719 * 3600;
+    // Rollups survive raw retention. Only raw server evidence can establish
+    // that bot-only traffic came from logs rather than a JS beacon.
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stats_hourly WHERE site_id=?1 AND hour_ts BETWEEN ?2 AND ?3
+                        AND (hybrid_views>0 OR js_only_views>0)),
+                CASE WHEN EXISTS(SELECT 1 FROM stats_hourly WHERE site_id=?1 AND hour_ts BETWEEN ?2 AND ?3
+                                 AND (hybrid_views>0 OR server_only_views>0)) THEN 1
+                     ELSE EXISTS(SELECT 1 FROM raw_events WHERE site_id=?1 AND ts BETWEEN ?2 AND ?3
+                                 AND source IN ('server','hybrid')) END",
+        params![site_id, from, now],
+        |r| Ok(RecentSources { browser: r.get(0)?, server: r.get(1)? }),
+    )
+}
+
 /// Per-site summary card data for the cross-property overview dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteCardData {
+    #[serde(default)]
+    pub recent_sources: RecentSources,
     #[serde(default)]
     pub has_server: bool,
     pub site_id: String,
@@ -2845,6 +2875,7 @@ pub fn query_fleet_overview(
             query_site_errors_24h_for_site(conn, site_id, to_ts - 86_400)?;
 
         cards.push(SiteCardData {
+            recent_sources: recent_sources(conn, site_id, to_ts)?,
             has_server: readership::has_server_data(conn, &overview)?,
             site_id: site_id.clone(),
             overview,

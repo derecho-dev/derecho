@@ -1,4 +1,5 @@
 use maxminddb::geoip2;
+use std::io::{self, Read};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -6,8 +7,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum GeoError {
+    #[error("failed to snapshot GeoIP database: {0}")]
+    Snapshot(#[from] io::Error),
     #[error("failed to open GeoIP database: {0}")]
-    Open(#[from] maxminddb::MaxMindDBError),
+    Open(#[from] maxminddb::MaxMindDbError),
 }
 
 /// Resolved geographic and network metadata for a public IP address.
@@ -50,30 +53,61 @@ pub fn datacenter_provider_for_asn(asn: u32) -> Option<&'static str> {
     }
 }
 
-/// Offline MaxMind/DB-IP `.mmdb` resolver (supports Country/City plus optional ASN `.mmdb`).
-/// Uses memory-mapped I/O so large City/ASN databases stay within a few MiB of RSS.
-/// Safe to share across threads (`Reader<Mmap>` is `Send + Sync`).
+type Database = maxminddb::Reader<memmap2::Mmap>;
+
+fn private_map(path: &Path) -> io::Result<memmap2::Mmap> {
+    let source = std::fs::File::open(path)?;
+    let len = source.metadata()?.len();
+    // Read a fixed extent even if an external updater is appending to the file.
+    // Prefer the database filesystem so tmpfs need not hold the entire database.
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut private = tempfile::tempfile_in(dir).or_else(|_| tempfile::tempfile())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if private.metadata()?.nlink() != 0 {
+            return Err(io::Error::other("GeoIP snapshot still linked"));
+        }
+    }
+    if io::copy(&mut source.take(len), &mut private)? != len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated GeoIP database",
+        ));
+    }
+    // SAFETY: Only the unnamed snapshot is mapped. Its sole writable handle
+    // stays here and is dropped before decoding. Rewriting the configured
+    // file cannot mutate the mapped bytes.
+    let map = unsafe { memmap2::Mmap::map(&private)? };
+    drop(private);
+    Ok(map)
+}
+
+fn snapshot(path: &Path) -> Result<Database, GeoError> {
+    Ok(maxminddb::Reader::from_source(private_map(path)?)?)
+}
+
+/// Offline MaxMind/DB-IP resolver backed by private, demand-paged snapshots.
 pub struct GeoIpResolver {
-    reader: maxminddb::Reader<maxminddb::Mmap>,
-    asn_reader: Option<maxminddb::Reader<maxminddb::Mmap>>,
+    reader: Database,
+    asn_reader: Option<Database>,
 }
 
 impl GeoIpResolver {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, GeoError> {
-        let reader = maxminddb::Reader::open_mmap(path)?;
-        Ok(Self {
-            reader,
-            asn_reader: None,
-        })
+        Self::open_with_asn(path, None)
     }
 
     pub fn open_with_asn(
         geo_path: impl AsRef<Path>,
         asn_path: Option<&Path>,
     ) -> Result<Self, GeoError> {
-        let reader = maxminddb::Reader::open_mmap(geo_path)?;
+        let reader = snapshot(geo_path.as_ref())?;
         let asn_reader = match asn_path {
-            Some(p) => match maxminddb::Reader::open_mmap(p) {
+            Some(p) => match snapshot(p) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     tracing::warn!(error = %e, path = %p.display(), "failed to load optional ASN database; continuing with GeoIP only");
@@ -100,27 +134,20 @@ impl GeoIpResolver {
             return GeoInfo::default();
         }
         let mut info = GeoInfo::default();
-        if let Ok(city) = self.reader.lookup::<geoip2::City<'_>>(ip) {
-            info.country = city
-                .country
-                .and_then(|c| c.iso_code)
-                .map(|code| code.to_ascii_uppercase());
+        if let Ok(result) = self.reader.lookup(ip)
+            && let Ok(Some(city)) = result.decode::<geoip2::City<'_>>()
+        {
+            info.country = city.country.iso_code.map(str::to_ascii_uppercase);
             info.region = city
                 .subdivisions
-                .and_then(|subs| subs.into_iter().next())
-                .and_then(|sub| {
-                    sub.iso_code.map(str::to_string).or_else(|| {
-                        sub.names
-                            .and_then(|n| n.get("en").map(|s| (*s).to_string()))
-                    })
-                });
-            info.city = city
-                .city
-                .and_then(|c| c.names)
-                .and_then(|n| n.get("en").map(|s| (*s).to_string()));
+                .first()
+                .and_then(|sub| sub.iso_code.or(sub.names.english))
+                .map(str::to_owned);
+            info.city = city.city.names.english.map(str::to_owned);
         }
         if let Some(ref asn_reader) = self.asn_reader
-            && let Ok(asn_rec) = asn_reader.lookup::<geoip2::Asn<'_>>(ip)
+            && let Ok(result) = asn_reader.lookup(ip)
+            && let Ok(Some(asn_rec)) = result.decode::<geoip2::Asn<'_>>()
             && let Some(num) = asn_rec.autonomous_system_number
         {
             info.asn = Some(num);
@@ -198,6 +225,19 @@ fn is_non_public(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_snapshot_survives_source_truncation_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("city.mmdb");
+        std::fs::write(&path, b"original").unwrap();
+        let first = private_map(&path).unwrap();
+        std::fs::write(&path, b"next").unwrap();
+        let second = private_map(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(&first[..], b"original");
+        assert_eq!(&second[..], b"next");
+    }
 
     #[test]
     fn private_and_loopback_ips_are_filtered() {

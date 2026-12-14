@@ -181,6 +181,7 @@ async fn saturated_writer_returns_unavailable_without_acknowledging() {
 
 #[tokio::test]
 async fn standalone_imports_legacy_cursor_once() {
+    support::warm_ranges();
     use derecho::agent::{run_standalone_tailers, spool::LocalSpool};
     use derecho_core::{
         catalog::RuntimeCatalog,
@@ -351,3 +352,5 @@ async fn standalone_observations_keep_distinct_transition_times() {
     assert_eq!(h.rejected_records_total, 1);
     assert_eq!(checkpoint(&db, "log").unwrap(), Some((2, 0)));
 }
+
+mod support;
