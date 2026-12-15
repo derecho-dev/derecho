@@ -69,6 +69,7 @@ jobs:
         run: |
           cargo build --bin derecho
           node derecho-dev/scripts/check-docs.mjs --binary target/debug/derecho --mode=pr
+          node scripts/check-mcp-docs.mjs self-hosted crates/derecho/src/server/mcp.rs derecho-dev/docs/mcp-tools.html
 
   release:
     needs: [check, docs-check]
@@ -180,18 +181,3 @@ jobs:
             --endpoint-url "$R2_ENDPOINT" \
             --content-type "text/x-shellscript; charset=utf-8" \
             --cache-control "public, max-age=300"
-      - name: Trigger version sync in derecho-dev/derecho.dev
-        env:
-          DISPATCH_TOKEN: ${{ secrets.DERECHO_DEV_DISPATCH_TOKEN }}
-        run: |
-          if [ -z "$DISPATCH_TOKEN" ]; then
-            echo "::error::DERECHO_DEV_DISPATCH_TOKEN not set; cannot dispatch derecho.dev docs sync"
-            exit 1
-          fi
-          curl -fsSL -X POST \
-            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/derecho-dev/derecho.dev/dispatches" \
-            -d "{\"event_type\":\"derecho-release\",\"client_payload\":{\"version\":\"${GITHUB_REF_NAME}\"}}"
-          echo "Dispatched derecho-release (${GITHUB_REF_NAME}) to derecho-dev/derecho.dev"

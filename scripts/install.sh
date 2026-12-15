@@ -2,7 +2,7 @@
 # Install the latest static derecho binary from https://dl.derecho.dev (or GitHub Releases).
 # Usage:
 #   curl -fsSL https://dl.derecho.dev/install.sh | sh
-#   DERECHO_VERSION=v0.3.1 INSTALL_DIR="$HOME/.local/bin" sh install.sh
+#   INSTALL_DIR="$HOME/.local/bin" sh install.sh
 set -eu
 
 BASE_HOST="${DERECHO_BASE_URL:-https://dl.derecho.dev}"
