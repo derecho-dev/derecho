@@ -21,7 +21,7 @@
   <a href="#main-content" class="skip-link">Skip to content</a>
   <header class="topbar">
     <div class="topbar-left">
-      <a href="/?hours={{ hours }}" class="wordmark" title="All sites overview">derecho<span class="wordmark-slash">/</span></a>
+      <a href="/?hours={{ hours }}{{ period.suffix() }}" class="wordmark" title="All sites overview">derecho<span class="wordmark-slash">/</span></a>
       <div class="site-select-wrap">
         <select id="site-select" class="site-select" aria-label="Select site">
           <option value="all">All sites</option>
@@ -33,14 +33,15 @@
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </div>
-      <a href="/?hours={{ hours }}" class="nav-link">Overview</a>
+      <a href="/?hours={{ hours }}{{ period.suffix() }}" class="nav-link">Sites</a>
     </div>
     <div class="topbar-right">
       <nav class="segmented" aria-label="Time range">
-        <a href="{{ self.url_hours(24) }}" class="{% if hours == 24 %}active{% endif %}">24h</a>
-        <a href="{{ self.url_hours(168) }}" class="{% if hours == 168 %}active{% endif %}">7d</a>
-        <a href="{{ self.url_hours(720) }}" class="{% if hours == 720 %}active{% endif %}">30d</a>
-        <a href="{{ self.url_hours(2160) }}" class="{% if hours == 2160 %}active{% endif %}">90d</a>
+        <a href="{{ self.url_hours(24) }}" class="{% if !period.custom && hours == 24 %}active{% endif %}">24h</a>
+        <a href="{{ self.url_hours(168) }}" class="{% if !period.custom && hours == 168 %}active{% endif %}">7d</a>
+        <a href="{{ self.url_hours(720) }}" class="{% if !period.custom && hours == 720 %}active{% endif %}">30d</a>
+        <a href="{{ self.url_hours(2160) }}" class="{% if !period.custom && hours == 2160 %}active{% endif %}">90d</a>
+        <button type="button" popovertarget="date-range" class="custom-range {% if period.custom %}active{% endif %}">Custom</button>
       </nav>
       <div class="kebab-wrap">
         <button class="kebab-trigger" type="button" aria-label="More actions" aria-haspopup="menu" aria-controls="topbar-actions-panel" aria-expanded="false" title="More actions">
@@ -62,10 +63,12 @@
     </div>
   </header>
 
-  <main id="main-content" class="wrap">
+  <main id="main-content" class="wrap analytics">
+    {% let show_comparison = self.has_comparison() %}
+    {% include "period.html" %}
     <div class="slice-head">
       <div class="slice-crumb">
-        <a href="/?site={{ site_id }}&hours={{ hours }}">&larr; {{ site_id }}</a>
+        <a href="/?site={{ site_id }}&hours={{ hours }}{{ period.suffix() }}">&larr; {{ site_id }}</a>
         <span>/</span>
         <h1 class="slice-title" style="margin: 0; font-size: inherit;">{{ slice_title }}</h1>
       </div>
@@ -92,17 +95,18 @@
       <div class="chart-section">
         <div class="section-head">
           <h2>{{ chart_heading }}</h2>
-          <div class="legend">
-            <span class="legend-item"><span class="swatch {{ chart_swatch }}"></span>{{ chart_label }}</span>
-          </div>
+          <span id="plot-title" hidden></span>
+          {% if !timeseries_empty %}<label id="compare-control"><input id="compare" type="checkbox" checked> Previous</label>{% endif %}
+          <span hidden><select id="overlay"><option value="">None</option></select></span>
         </div>
         {% if timeseries_empty %}
         <p class="empty">No {{ slice_title }} recorded in this time window yet.</p>
         {% else %}
         <div class="chart-wrap">
-          <canvas id="ts-chart" tabindex="0" role="img" aria-label="{{ chart_label }} over time chart. Use left and right arrow keys to inspect buckets." data-hours="{{ hours }}" data-single="true" data-mode="{{ chart_mode }}" data-tone="{{ chart_tone }}" data-primary-label="{{ chart_label }}" data-series="{{ timeseries_json }}"></canvas>
+          <canvas id="ts-chart" data-plot="{{ chart }}" data-metric-start="{{ metric }}" tabindex="0" role="img" aria-label="{{ chart_label }} over time chart. Use left and right arrow keys to inspect buckets." data-primary-label="{{ chart_label }}"></canvas>
           <div id="chart-tooltip" class="chart-tooltip" role="tooltip"></div>
         </div>
+        <div id="plot-key"></div>
         {% endif %}
       </div>
     </section>
@@ -115,7 +119,7 @@
         <p class="empty">{{ block.empty_msg }}</p>
         {% else %}
         <div class="table-scroll">
-          <table>
+          <table {% if slice_slug == "pageviews" %}class="ranking"{% endif %}>
             <thead>
               <tr>
                 <th>{{ block.col_label }}</th>
@@ -123,6 +127,7 @@
                 <th class="num">{{ block.col_extra }}</th>
                 {% endif %}
                 <th class="num">{{ block.col_val }}</th>
+                {% if slice_slug == "pageviews" %}<th class="num sort-change">Change</th>{% endif %}
               </tr>
             </thead>
             <tbody>
@@ -130,7 +135,7 @@
               <tr>
                 <td class="{% if block.mono %}mono{% endif %}">
                   {% if let Some(href) = row.href %}
-                  <a href="{{ href }}" class="drill-link">{{ row.label }}</a>
+                  <a href="{{ href }}{{ period.suffix() }}" class="drill-link">{{ row.label }}</a>
                   {% else %}
                   {{ row.label }}
                   {% endif %}
@@ -139,6 +144,7 @@
                 <td class="num muted">{{ row.extra }}</td>
                 {% endif %}
                 <td class="num">{{ row.value }}</td>
+                {% if slice_slug == "pageviews" %}<td class="num change" data-value="{{ row.value }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>—</td>{% endif %}
               </tr>
               {% endfor %}
             </tbody>
@@ -156,36 +162,7 @@
       {% if recent_events.is_empty() %}
       <p class="empty">No matching recent events recorded yet.</p>
       {% else %}
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Path</th>
-              <th>Location</th>
-              <th>Client</th>
-              <th>Referrer</th>
-              <th>Capture</th>
-              <th class="num">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for ev in recent_events %}
-            <tr class="{% if ev.traffic_kind == "human" && (ev.source == "hybrid" || ev.source == "js") %}row-human{% else if ev.traffic_kind == "human" %}row-unverified{% else if ev.traffic_kind == "ai_crawler" %}row-ai{% else %}row-bot{% endif %}">
-              <td class="muted" data-ts="{{ ev.ts }}">{{ ev.ts }}</td>
-              <td class="mono">{{ ev.path }}</td>
-              <td class="muted">{{ ev.format_location() }}</td>
-              <td class="mono"><span class="kind-dot {% if ev.traffic_kind == "human" && (ev.source == "server" || ev.source == "pixel") %}unverified{% else %}{{ ev.traffic_kind }}{% endif %}" aria-hidden="true"></span>{{ ev.format_client() }}</td>
-              <td class="mono muted">
-                {% if let Some(ai) = ev.ai_referral %}<span class="ai-note">{{ ai }}</span> {% endif %}{% if let Some(r) = ev.referrer_host %}{{ r }}{% else if ev.traffic_kind == "ai_crawler" %}<span class="ai-note">AI crawler</span>{% else if ev.traffic_kind != "human" %}automated{% else %}direct{% endif %}
-              </td>
-              <td><span class="cap-badge cap-{{ ev.source }}" title="{{ ev.source_tooltip() }}">{{ ev.source_label() }}</span></td>
-              <td class="num {% if ev.status >= 400 %}status-err{% else %}muted{% endif %}">{{ ev.status }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+      {% include "events.html" %}
       {% if recent_page > 1 || recent_has_next %}
       <div class="pager">
         {% if recent_page > 1 %}
@@ -193,7 +170,7 @@
         {% else %}
         <span class="pager-btn disabled">&larr; Newer</span>
         {% endif %}
-        <span class="muted">Page {{ recent_page }}</span>
+        <span class="muted">{% let offset = (recent_page - 1) * crate::server::ui::RECENT_PAGE_SIZE %}Events {{ offset + 1 }}–{{ offset + recent_events.len() }}</span>
         {% if recent_has_next %}
         <a href="{{ self.url_recent_next() }}" class="pager-btn">Older &rarr;</a>
         {% else %}
@@ -206,7 +183,7 @@
   </main>
 
   <footer class="app-footer">
-    derecho/ · <a href="/?site={{ site_id }}&hours={{ hours }}">Back to {{ site_id }}</a> · <a href="/?hours={{ hours }}">All sites</a> · <a href="/settings?site={{ site_id }}#site-{{ site_id }}">Site settings</a>
+    <a class="wordmark" href="/?hours={{ hours }}{{ period.suffix() }}">derecho<span class="wordmark-slash">/</span></a> · <a href="/?site={{ site_id }}&hours={{ hours }}{{ period.suffix() }}">Back to {{ site_id }}</a> · <a href="/?hours={{ hours }}{{ period.suffix() }}">Sites</a> · <a href="/settings?site={{ site_id }}#site-{{ site_id }}">Site settings</a>
   </footer>
 
   <script src="/assets/chart.js"></script>

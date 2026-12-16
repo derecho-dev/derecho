@@ -1,0 +1,28 @@
+<div class="events">
+{% for ev in recent_events %}
+  <details class="event">
+    <summary>
+      <time class="muted" data-ts="{{ ev.ts }}">{{ ev.ts }}</time>
+      <span class="path mono">{{ ev.path }}{% if ev.status >= 300 %} <b class="status">{{ ev.status }}</b>{% endif %}{% if let Some(event) = ev.event_name %} · {{ event }}{% endif %}</span>
+      <span class="client">
+        <span class="kind-dot {% if ev.traffic_kind == "human" && (ev.source == "server" || ev.source == "pixel") %}unverified{% else %}{{ ev.traffic_kind }}{% endif %}"></span>
+        {{ ev.format_client() }}
+        {% if ev.signature.as_deref() == Some("invalid") || ev.basis_label().contains("Impersonat") %}<strong class="status-err">{{ ev.basis_label() }}</strong>{% else if ev.signature.as_deref() == Some("verified") %} · Signed{% else if ev.basis_label().contains("IP verified") %} · Address checked{% endif %}
+        {% if let Some(ai) = ev.ai_referral %} <span class="referral-tag">{{ ai }}</span>{% endif %}
+      </span>
+      <span class="muted location">{{ ev.format_location() }}</span>
+      <span class="muted source" title="{{ ev.source_tooltip() }}">{{ ev.source_label() }}</span>
+    </summary>
+    <dl>
+      <div><dt>Request</dt><dd>{{ ev.status }} · <span data-bytes="{{ ev.bytes }}">{{ ev.bytes }}</span> · {{ ev.path }}</dd></div>
+      <div><dt>Traffic</dt><dd>{% if ev.traffic_kind == "human" %}{% if ev.source == "server" || ev.source == "pixel" %}Unverified{% else %}Browser{% endif %}{% else %}{{ ev.traffic_kind }}{% endif %} · {{ ev.source_label() }}</dd></div>
+      <div><dt>Referrer</dt><dd>{{ ev.referrer_host.as_deref().unwrap_or("None recorded") }}</dd></div>
+      <div><dt>Client</dt><dd>{{ ev.format_client() }} · {{ ev.format_location() }}</dd></div>
+      <div><dt>Verification</dt><dd>{{ ev.basis_label() }}{% if let Some(id) = ev.agent_id %} · {{ id }}{% endif %}</dd></div>
+      <div><dt>IP check</dt><dd>{{ ev.address_check.as_deref().unwrap_or("Unknown") }}</dd></div>
+      <div><dt>Signature</dt><dd>{{ ev.signature.as_deref().unwrap_or("None recorded") }}{% if let Some(reason) = ev.signature_reason %} · {{ reason }}{% endif %}</dd></div>
+      <div><dt>Time</dt><dd data-exact="{{ ev.ts }}">{{ ev.ts }}</dd></div>
+    </dl>
+  </details>
+{% endfor %}
+</div>

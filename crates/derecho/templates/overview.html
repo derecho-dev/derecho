@@ -33,19 +33,20 @@
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </div>
-      <a href="{{ self.url_self() }}" class="nav-link active">Overview</a>
+      <a href="{{ self.url_self() }}" class="nav-link active">Sites</a>
       {% if total_live > 0 %}
-      <span class="live-pill" title="Active human visitors across all sites in the last 5 minutes">
+      <span class="live-pill" title="Active browser visitors across all sites in the last 5 minutes">
         <span class="status-dot" aria-hidden="true"></span>{{ total_live }} online
       </span>
       {% endif %}
     </div>
     <div class="topbar-right">
       <nav class="segmented" aria-label="Time range">
-        <a href="{{ self.url_hours(24) }}" class="{% if hours == 24 %}active{% endif %}">24h</a>
-        <a href="{{ self.url_hours(168) }}" class="{% if hours == 168 %}active{% endif %}">7d</a>
-        <a href="{{ self.url_hours(720) }}" class="{% if hours == 720 %}active{% endif %}">30d</a>
-        <a href="{{ self.url_hours(2160) }}" class="{% if hours == 2160 %}active{% endif %}">90d</a>
+        <a href="{{ self.url_hours(24) }}" class="{% if !period.custom && hours == 24 %}active{% endif %}">24h</a>
+        <a href="{{ self.url_hours(168) }}" class="{% if !period.custom && hours == 168 %}active{% endif %}">7d</a>
+        <a href="{{ self.url_hours(720) }}" class="{% if !period.custom && hours == 720 %}active{% endif %}">30d</a>
+        <a href="{{ self.url_hours(2160) }}" class="{% if !period.custom && hours == 2160 %}active{% endif %}">90d</a>
+        <button type="button" popovertarget="date-range" class="custom-range {% if period.custom %}active{% endif %}">Custom</button>
       </nav>
       <div class="kebab-wrap">
         <button class="kebab-trigger" type="button" aria-label="More actions" aria-haspopup="menu" aria-controls="topbar-actions-panel" aria-expanded="false" title="More actions">
@@ -67,19 +68,22 @@
     </div>
   </header>
 
-  <main id="main-content" class="wrap">
-    <h1 class="sr-only">All sites overview</h1>
+  <main id="main-content" class="wrap analytics">
+    {% let show_comparison = pv_delta.is_some() || uv_delta.is_some() || ai_crawl_delta.is_some() || ai_ref_delta.is_some() || req_delta.is_some() %}
+    {% include "period.html" %}
+    <h1 class="sr-only">Sites</h1>
+    {% if attention %}<a class="collection-alert" href="#collection">Collection needs attention · Check diagnostics ↓</a>{% endif %}
     <section class="stage stage-compact" aria-label="Fleet summary">
       <div class="kpi-strip kpi-strip-flush">
         <div class="kpi">
-          <div class="kpi-label">Pageviews {% if let Some(d) = pv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
+          <div class="kpi-label" title="Browser-confirmed pageviews">Pageviews {% if let Some(d) = pv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
           <div class="kpi-val human">{{ self.num(total_pv) }}</div>
           <div class="kpi-sub">{{ sites_with_js }} of {{ total_sites }} sites with visits</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Visitors {% if let Some(d) = uv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
           <div class="kpi-val">{{ self.num(total_uv) }}</div>
-          <div class="kpi-sub">Browser-verified</div>
+          <div class="kpi-sub">Daily visitor IDs</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">AI referrals {% if let Some(d) = ai_ref_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
@@ -88,7 +92,7 @@
         </div>
         <div class="kpi">
           <div class="kpi-label">AI requests {% if let Some(d) = ai_crawl_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val ai">{{ self.num(total_ai_crawl) }}</div>
+          <div class="kpi-val {% if total_ai_crawl > 0 %}ai{% else %}muted{% endif %}">{{ self.num(total_ai_crawl) }}</div>
           <div class="kpi-sub">Assistants + crawlers</div>
         </div>
         <div class="kpi" title="{{ self.num(total_unverified) }} unverified browser-like requests, {{ self.num(total_automated) }} automated requests">
@@ -99,16 +103,16 @@
       </div>
     </section>
 
-    <section class="overview-section" aria-label="Properties">
+    <section class="overview-section" aria-label="Sites">
       <div class="section-head overview-head">
         <div class="section-title-group">
           <span class="section-num">01</span>
-          <h2>Properties</h2>
+          <h2>Sites</h2>
         </div>
         <div class="legend">
-          <span class="legend-item"><span class="swatch human"></span>Verified views</span>
-          <span class="legend-item"><span class="swatch req"></span>Requests</span>
+          <span class="legend-item"><span class="swatch human"></span>Pageviews</span>
           <span class="legend-item"><span class="swatch ai"></span>AI requests</span>
+          <span class="legend-item"><span class="swatch req"></span>Other requests</span>
         </div>
       </div>
       {% if cards.is_empty() %}
@@ -122,14 +126,14 @@
           <div class="site-card-info">
             <div class="site-card-top">
               <div class="site-card-title">
-                <span class="site-name">{{ card.site_id }}</span>
+                <span class="site-name">{% if card.primary_domain.is_empty() %}{{ card.site_id }}{% else %}{{ card.primary_domain }}{% endif %}</span>
                 {% if !card.primary_domain.is_empty() %}
-                <span class="site-domain mono">{{ card.primary_domain }}</span>
+                <span class="site-domain mono">{{ card.site_id }}</span>
                 {% endif %}
               </div>
               <div class="site-card-badges">
                 {% if card.live_visitors > 0 %}
-                <span class="live-pill live-pill-sm" title="Active human visitors in the last 5 minutes">
+                <span class="live-pill live-pill-sm" title="Active browser visitors in the last 5 minutes">
                   <span class="status-dot" aria-hidden="true"></span>{{ card.live_visitors }}
                 </span>
                 {% endif %}
@@ -143,10 +147,10 @@
               <div class="sc-metric">
                 {% if card.has_browser_data %}
                 <div class="sc-val human">{{ self.num(card.pageviews) }}</div>
-                <div class="sc-label">Views {% if let Some(d) = card.pv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
+                <div class="sc-label">Pageviews<span class="delta">{{ card.pv_delta.as_deref().unwrap_or("—") }}</span></div>
                 {% else %}
                 <div class="sc-val muted">&mdash;</div>
-                <div class="sc-label">Views</div>
+                <div class="sc-label">Pageviews<span class="delta">—</span></div>
                 {% endif %}
               </div>
               <div class="sc-metric">
@@ -155,15 +159,15 @@
                 {% else %}
                 <div class="sc-val muted">&mdash;</div>
                 {% endif %}
-                <div class="sc-label">Visitors</div>
+                <div class="sc-label">Visitors<span class="delta">{% if card.has_browser_data %}{{ card.visitor_change.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
               </div>
               <div class="sc-metric" title="{{ self.num(card.ai_referrals) }} AI referrals, {{ self.num(card.ai_crawlers) }} AI requests">
-                <div class="sc-val ai">{% if card.has_server %}{{ self.num(card.ai_crawlers) }}{% else %}—{% endif %}</div>
-                <div class="sc-label">AI requests</div>
+                <div class="sc-val {% if card.ai_crawlers > 0 && card.has_server %}ai{% else %}muted{% endif %}">{% if card.has_server %}{{ self.num(card.ai_crawlers) }}{% else %}—{% endif %}</div>
+                <div class="sc-label">AI requests<span class="delta">{% if card.has_server %}{{ card.ai_change.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
               </div>
               <div class="sc-metric" title="{{ self.num(card.unverified_requests) }} unverified, {{ self.num(card.automated_requests) }} automated">
                 <div class="sc-val muted">{% if card.has_server %}{{ self.num(card.server_requests) }}{% else %}—{% endif %}</div>
-                <div class="sc-label">Other requests {% if !card.has_browser_data %}{% if let Some(d) = card.req_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}{% endif %}</div>
+                <div class="sc-label">Other requests<span class="delta">{% if card.has_server %}{{ card.req_delta.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
               </div>
             </div>
 
@@ -184,7 +188,8 @@
       {% endif %}
     </section>
 
-    <section class="block health-panel" aria-label="Fleet health">
+    <details id="collection" class="block health-panel" {% if attention %}open{% endif %}>
+      <summary>Collection health · {{ overall_status_label }}</summary>
       <div class="block-head">
         <div class="health-title-group">
           <span class="section-num">02</span>
@@ -256,11 +261,11 @@
           </ul>
         </div>
       </div>
-    </section>
+    </details>
   </main>
 
   <footer class="app-footer">
-    derecho/ v{{ hub_version }} · <a href="/settings">Settings &amp; snippets</a>
+    <a class="wordmark" href="/?hours={{ hours }}{{ period.suffix() }}">derecho<span class="wordmark-slash">/</span></a> v{{ hub_version }} · <a href="/settings">Settings &amp; snippets</a>
   </footer>
 
   <script src="/assets/chart.js"></script>

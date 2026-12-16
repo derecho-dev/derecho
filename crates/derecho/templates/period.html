@@ -1,0 +1,13 @@
+<div class="period" data-end="{{ period.end }}" data-start="{{ period.start() }}" data-live="{{ period.live }}">
+  <span data-period-label></span>
+  {% if show_comparison && !period.live %}<span>{% if hours < 24 %}vs same hours yesterday{% else if hours % 24 == 0 %}vs previous {{ hours / 24 }}d{% else %}vs previous {{ hours }}h{% endif %}</span>{% endif %}
+  <label class="live-toggle"><input type="checkbox" data-live-toggle {% if period.live %}checked{% endif %}> Include current hour</label>
+</div>
+<form id="date-range" popover="auto">
+  <strong>Custom range</strong>
+  <button type="button" id="today">Today through the last full hour</button>
+  <label>From <input type="datetime-local" step="3600" name="start" required></label>
+  <label>Until <input type="datetime-local" step="3600" name="end" required></label>
+  <small>Local time · complete hours · up to 365 days</small>
+  <button class="btn" type="submit">Apply</button>
+</form>

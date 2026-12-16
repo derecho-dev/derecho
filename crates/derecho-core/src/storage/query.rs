@@ -1,4 +1,5 @@
 mod readership;
+pub mod trends;
 use crate::agents::{AgentRole, role_for_agent};
 use crate::config::GoalConfig;
 use crate::hash::utc_day;
@@ -8,7 +9,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverviewStats {
     pub site_id: String,
     pub from_ts: i64,
@@ -505,7 +506,7 @@ fn query_evidence(
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SiteReport {
     #[serde(default)]
     pub evidence: Option<EvidenceCounts>,
@@ -1064,6 +1065,28 @@ pub fn query_recent_events_page(
     limit: usize,
     offset: usize,
 ) -> rusqlite::Result<Vec<RecentEvent>> {
+    recent_in_window(
+        conn,
+        site_id,
+        kind_filter,
+        limit,
+        offset,
+        0..=i64::MAX,
+        &ReportFilter::default(),
+    )
+}
+
+/// The request list follows the report window and dimensions. Source selection
+/// is explicit in kind_filter, so AI requests remain visible on hybrid sites.
+pub fn recent_in_window(
+    conn: &Connection,
+    site_id: &str,
+    kind_filter: Option<&str>,
+    limit: usize,
+    offset: usize,
+    range: std::ops::RangeInclusive<i64>,
+    filter: &ReportFilter,
+) -> rusqlite::Result<Vec<RecentEvent>> {
     let where_kind = match kind_filter {
         Some("visits") => " AND traffic_kind = 'human' AND source IN ('hybrid', 'js')",
         Some("requests") => " AND source IN ('server', 'pixel')",
@@ -1082,12 +1105,18 @@ pub fn query_recent_events_page(
                 ai_referral, country, region, city, browser, os, device, source, event_name,
                 agent_id, basis, signature, signature_reason, address_check
          FROM raw_events
-         WHERE site_id = ?1{where_kind}
+         WHERE site_id = :site_id AND ts BETWEEN :from_ts AND :to_ts {where_kind} {RAW_FILTER_SQL}
          ORDER BY ts DESC, id DESC
-         LIMIT ?2 OFFSET ?3"
+         LIMIT :limit OFFSET :offset"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![site_id, limit as i64, offset as i64], |r| {
+    let rows = stmt.query_map(rusqlite::named_params! {
+        ":site_id":site_id, ":from_ts":range.start(), ":to_ts":range.end(),
+        ":limit":limit as i64, ":offset":offset as i64, ":page":filter.page,
+        ":referrer":filter.referrer, ":country":filter.country, ":city":filter.city,
+        ":browser":filter.browser, ":os":filter.os, ":device":filter.device,
+        ":utm_source":filter.utm_source, ":utm_campaign":filter.utm_campaign, ":verified_only":false,
+    }, |r| {
         let basis_raw: Option<String> = r.get(17)?;
         Ok(RecentEvent {
             ts: r.get(0)?,
@@ -1247,7 +1276,7 @@ pub fn site_has_browser_data(
     )
 }
 
-fn browser_data_in_hours(
+pub fn browser_data_in_hours(
     conn: &Connection,
     site_id: &str,
     cur_from: i64,
@@ -1389,22 +1418,9 @@ pub fn query_error_pages(
     rows.collect()
 }
 
-pub fn query_session_stats(
-    conn: &Connection,
-    site_id: &str,
-    from_ts: i64,
-    to_ts: i64,
-    limit: usize,
-    filter: &ReportFilter,
-) -> rusqlite::Result<SessionStats> {
-    let summary_sql = format!(
-        "SELECT
-            COUNT(*),
-            COALESCE(SUM(CASE WHEN eff_pv = 1 THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(eff_pv), 0),
-            COALESCE(AVG(last_ts - started_ts), 0.0)
-         FROM (
-             SELECT
+fn session_rows_sql() -> String {
+    format!(
+        "             SELECT
                  sessions.started_ts,
                  sessions.last_ts,
                  CASE
@@ -1424,6 +1440,27 @@ pub fn query_session_stats(
              FROM sessions
              WHERE site_id = :site_id AND started_ts >= :from_ts AND started_ts <= :to_ts
                {SESSION_FILTER_BASE_SQL}
+"
+    )
+}
+
+pub fn query_session_stats(
+    conn: &Connection,
+    site_id: &str,
+    from_ts: i64,
+    to_ts: i64,
+    limit: usize,
+    filter: &ReportFilter,
+) -> rusqlite::Result<SessionStats> {
+    let session_rows = session_rows_sql();
+    let summary_sql = format!(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN eff_pv = 1 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(eff_pv), 0),
+            COALESCE(AVG(last_ts - started_ts), 0.0)
+         FROM (
+{session_rows}
          )
          WHERE :verified_only = 0 OR eff_pv > 0"
     );
@@ -1459,6 +1496,9 @@ pub fn query_session_stats(
     };
 
     let query_session_path = |col: &str| -> rusqlite::Result<Vec<ClientStat>> {
+        if limit == 0 {
+            return Ok(vec![]);
+        }
         let sql = format!(
             "SELECT {col}, COUNT(*) AS total
              FROM sessions
@@ -2517,6 +2557,21 @@ pub fn query_calendar_report(
     filter: &ReportFilter,
     goals: &[GoalConfig],
 ) -> rusqlite::Result<SiteReport> {
+    query_calendar_report_with_funnels(conn, site_id, from_ts, to_ts, limit, filter, goals, &[])
+}
+
+/// Explicit inclusive calendar bounds, even when the last second is exactly HH:00:00.
+#[allow(clippy::too_many_arguments)]
+pub fn query_calendar_report_with_funnels(
+    conn: &Connection,
+    site_id: &str,
+    from_ts: i64,
+    to_ts: i64,
+    limit: usize,
+    filter: &ReportFilter,
+    goals: &[GoalConfig],
+    extra_funnels: &[FunnelConfig],
+) -> rusqlite::Result<SiteReport> {
     let first = from_ts - from_ts.rem_euclid(3600);
     let last = to_ts - to_ts.rem_euclid(3600);
     automatic_report(
@@ -2527,7 +2582,7 @@ pub fn query_calendar_report(
         limit,
         filter,
         goals,
-        &[],
+        extra_funnels,
         aligned_hours(first, last),
     )
 }
@@ -2845,13 +2900,44 @@ pub fn query_fleet_overview(
     from_ts: i64,
     to_ts: i64,
 ) -> rusqlite::Result<(Vec<SiteCardData>, Vec<AgentHealthRow>)> {
+    fleet_with_clock(conn, site_ids, from_ts, to_ts, to_ts, false)
+}
+
+/// Historical analytics must not move the health or capture clocks.
+pub fn fleet_at(
+    conn: &Connection,
+    site_ids: &[String],
+    from_ts: i64,
+    to_ts: i64,
+    now: i64,
+) -> rusqlite::Result<(Vec<SiteCardData>, Vec<AgentHealthRow>)> {
+    fleet_with_clock(conn, site_ids, from_ts, to_ts, now, true)
+}
+
+fn fleet_with_clock(
+    conn: &Connection,
+    site_ids: &[String],
+    from_ts: i64,
+    to_ts: i64,
+    now: i64,
+    calendar: bool,
+) -> rusqlite::Result<(Vec<SiteCardData>, Vec<AgentHealthRow>)> {
     // Align current and previous periods identically to `query_site_report_filtered`
     // (N hourly buckets vs N hourly buckets, zero boundary overlap).
     let ReportHours {
         current_start: cur_from,
         previous_start: prev_from,
         previous_end: prev_to,
-    } = report_hours(from_ts, to_ts);
+    } = if calendar {
+        aligned_hours(from_ts, to_ts - to_ts.rem_euclid(3600))
+    } else {
+        report_hours(from_ts, to_ts)
+    };
+    let (prev_from, prev_to) = if calendar && to_ts - cur_from < 86400 {
+        (cur_from - 86400, to_ts - 86400)
+    } else {
+        (prev_from, prev_to)
+    };
 
     let agents = query_agents_with_sites(conn)?;
 
@@ -2866,16 +2952,16 @@ pub fn query_fleet_overview(
             query_timeseries(conn, site_id, cur_from, to_ts)?
         };
         let live_visitors = if overview.has_browser_data() {
-            query_live_visitors_verified(conn, site_id, to_ts - 300)?
+            query_live_visitors_verified(conn, site_id, now - 300)?
         } else {
             0
         };
         let site_agents = query_agents_for_site(conn, site_id)?;
         let (errors_5xx_24h, total_hits_24h) =
-            query_site_errors_24h_for_site(conn, site_id, to_ts - 86_400)?;
+            query_site_errors_24h_for_site(conn, site_id, now - 86_400)?;
 
         cards.push(SiteCardData {
-            recent_sources: recent_sources(conn, site_id, to_ts)?,
+            recent_sources: recent_sources(conn, site_id, now)?,
             has_server: readership::has_server_data(conn, &overview)?,
             site_id: site_id.clone(),
             overview,
