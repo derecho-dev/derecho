@@ -33,7 +33,10 @@
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </div>
-      <a href="/?hours={{ hours }}{{ period.suffix() }}" class="nav-link">Sites</a>
+      <nav class="fleet-nav" aria-label="Dashboard">
+        <a href="/?hours={{ hours }}{{ period.suffix() }}" class="nav-link">Sites</a>
+        <a href="/?view=fleet&amp;hours={{ hours }}{{ period.suffix() }}" class="nav-link">Fleet{% if attention %}<span class="fleet-dot" title="Collection needs attention"><span class="sr-only"> · Collection needs attention</span></span>{% endif %}</a>
+      </nav>
     </div>
     <div class="topbar-right">
       <nav class="segmented" aria-label="Time range">
@@ -113,51 +116,29 @@
 
     <div class="grid-2">
       {% for block in tables %}
-      <section class="block">
-        <h2>{{ block.title }}</h2>
-        {% if block.rows.is_empty() %}
-        <p class="empty">{{ block.empty_msg }}</p>
-        {% else %}
-        <div class="table-scroll">
-          <table {% if slice_slug == "pageviews" %}class="ranking"{% endif %}>
-            <thead>
-              <tr>
-                <th>{{ block.col_label }}</th>
-                {% if !block.col_extra.is_empty() %}
-                <th class="num">{{ block.col_extra }}</th>
-                {% endif %}
-                <th class="num">{{ block.col_val }}</th>
-                {% if slice_slug == "pageviews" %}<th class="num sort-change">Change</th>{% endif %}
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in block.rows %}
-              <tr>
-                <td class="{% if block.mono %}mono{% endif %}">
-                  {% if let Some(href) = row.href %}
-                  <a href="{{ href }}{{ period.suffix() }}" class="drill-link">{{ row.label }}</a>
-                  {% else %}
-                  {{ row.label }}
-                  {% endif %}
-                </td>
-                {% if !block.col_extra.is_empty() %}
-                <td class="num muted">{{ row.extra }}</td>
-                {% endif %}
-                <td class="num">{{ row.value }}</td>
-                {% if slice_slug == "pageviews" %}<td class="num change" data-value="{{ row.value }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>—</td>{% endif %}
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
+      <section class="block instrument">
+        <div class="panel-head"><h2>{{ block.title }}</h2>
+          {% if !block.rows.is_empty() %}<details class="explore"><summary>Explore</summary></details>{% endif %}
         </div>
-        {% endif %}
+        {% if block.rows.is_empty() %}<p class="empty">{{ block.empty_msg }}</p>{% endif %}
+        <div class="meters">
+          {% for row in block.rows %}
+          <div class="meter" {% if slice_slug == "pageviews" %}data-value="{{ row.value }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}{% endif %}>
+            <span {% if block.mono %}class="mono"{% endif %}>
+            {% if let Some(href) = row.href %}<a href="{{ href }}{{ period.suffix() }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}
+            </span>
+            <span class="amount"><b>{{ row.value }}</b> {% if block.col_label == "Goal" %}conversions{% else if block.col_val == "Hits" || block.col_val == "Requests" %}req{% else %}{{ block.col_val|lower }}{% endif %}</span>
+            <small class="expanded">{{ block.col_label }}{% if !block.col_extra.is_empty() && !row.extra.is_empty() %} · {{ block.col_extra }} {{ row.extra }}{% endif %}</small>
+          </div>
+          {% endfor %}
+        </div>
       </section>
       {% endfor %}
     </div>
 
     <section class="block" id="recent">
       <div class="section-head">
-        <h2>Recent {{ slice_title }}</h2>
+        <h2 class="panel-title">Recent {{ slice_title }}</h2>
       </div>
       {% if recent_events.is_empty() %}
       <p class="empty">No matching recent events recorded yet.</p>
@@ -170,7 +151,7 @@
         {% else %}
         <span class="pager-btn disabled">&larr; Newer</span>
         {% endif %}
-        <span class="muted">{% let offset = (recent_page - 1) * crate::server::ui::RECENT_PAGE_SIZE %}Events {{ offset + 1 }}–{{ offset + recent_events.len() }}</span>
+        <span class="muted">{% let offset = (recent_page - 1) * crate::server::ui::SLICE_PAGE_SIZE %}Events {{ offset + 1 }}–{{ offset + recent_events.len() }}</span>
         {% if recent_has_next %}
         <a href="{{ self.url_recent_next() }}" class="pager-btn">Older &rarr;</a>
         {% else %}

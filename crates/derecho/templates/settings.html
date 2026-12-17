@@ -9,7 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#141619">
+<meta name="theme-color" content="#0a0c0e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="derecho">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -18,19 +18,21 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg-page: #141619;
-    --bg-panel: #1d2025;
-    --bg-footer: #16181b;
-    --bg-raised: #23262b;
-    --bg-hover: #2a2d33;
-    --border: #323741;
+    --bg-page: #0a0c0e;
+    --bg-panel: #111317;
+    --bg-footer: #0a0c0e;
+    --bg-raised: #181b21;
+    --bg-hover: #20242c;
+    --border: #1f242c;
     --border-hover: #3c424b;
-    --ink-primary: #e6e8eb;
+    --ink-primary: #f3f4f6;
     --ink-body: #c4c8cf;
-    --ink-muted: #8b919b;
-    --accent-orange: #ff6a1a;
+    --ink-muted: #9ca3af;
+    --accent-orange: #f97316;
     --on-accent: #0f1115;
-    --accent-cobalt: #5b9bff;
+    --code-bg: #0c0e11;
+    --warning: #fbbf24;
+    --recommend: #fb923c;
     --status-emerald: #4ade80;
     --status-coral: #f87171;
     --radius-panel: 12px;
@@ -54,13 +56,15 @@
       --ink-muted: #525763;
       --accent-orange: #9a3412;
     --on-accent: #ffffff;
-      --accent-cobalt: #1d4ed8;
+      --code-bg: #fff; --warning: #92400e; --recommend: #9a3412;
       --status-emerald: #166534;
       --status-coral: #b91c1c;
     }
   }
 
+  :root[data-theme="dark"] { color-scheme: dark; }
   :root[data-theme="light"] {
+    color-scheme: light;
     --bg-page: #e8e9ec;
     --bg-panel: #f4f4f6;
     --bg-footer: #dfe1e6;
@@ -73,7 +77,7 @@
     --ink-muted: #525763;
     --accent-orange: #9a3412;
     --on-accent: #ffffff;
-    --accent-cobalt: #1d4ed8;
+    --code-bg: #fff; --warning: #92400e; --recommend: #9a3412;
     --status-emerald: #166534;
     --status-coral: #b91c1c;
   }
@@ -184,12 +188,6 @@
     margin-left: 3px;
   }
 
-  .site-select-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-
   .site-select {
     appearance: none;
     -webkit-appearance: none;
@@ -211,15 +209,6 @@
   .site-select:hover {
     background-color: var(--bg-hover);
     border-color: var(--border-hover);
-  }
-
-  .site-select-chevron {
-    position: absolute;
-    right: 8px;
-    pointer-events: none;
-    color: var(--ink-muted);
-    width: 12px;
-    height: 12px;
   }
 
   .nav-link {
@@ -296,9 +285,9 @@
   /* Main Column */
   .main {
     width: 100%;
-    max-width: 1000px;
+    max-width: 1160px;
     margin: 0 auto;
-    padding: 26px 32px 48px;
+    padding: 22px 32px;
     flex: 1;
   }
 
@@ -327,7 +316,8 @@
 
   .panel-header {
     display: flex;
-    align-items: baseline;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 14px;
@@ -348,11 +338,7 @@
   }
 
   /* Key-Value Setting Rows */
-  .setting-list {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
+  .panel:has(.setting-list) .panel-header { margin-bottom: 4px; }
 
   .setting-row {
     display: flex;
@@ -383,20 +369,17 @@
     line-height: 18px;
     color: var(--ink-muted);
     text-align: right;
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
 
-  .accent-cobalt {
-    color: var(--accent-cobalt);
+  .token-count {
+    color: var(--ink-primary);
     font-weight: 500;
   }
 
   /* Sections */
-  .section {
-    margin-top: 38px;
-  }
-
   .section-header {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -404,28 +387,27 @@
     margin-bottom: 18px;
   }
 
-  .section-title-group {
+  .panel-title { font-weight: 600; }
+  #pw-status:empty { display: none; }
+  #pw-form, .setting-value-group { max-width: 100%; }
+  .setting-row ~ .setting-row { border-top: 1px solid var(--border); }
+  .setting-row { padding: 11px 0; }
+  .setting-row:last-child { padding-bottom: 0; }
+  .auth-open {
     display: inline-flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
+    color: var(--warning);
+    font: 500 12px/18px var(--font-sans);
+  }
+  .auth-open::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
 
-  .section-num {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    line-height: 14px;
-    color: var(--ink-muted);
-  }
-
-  .section-title {
-    font-size: 20px;
-    line-height: 26px;
-    font-weight: 500;
-    letter-spacing: -0.2px;
-    color: var(--ink-primary);
-  }
-
-  /* Buttons */
   .btn {
     display: inline-flex;
     align-items: center;
@@ -451,32 +433,9 @@
     transform: translateY(1px);
   }
 
-  .btn-cobalt {
-    background-color: var(--accent-cobalt);
-    border-color: var(--accent-cobalt);
-    color: var(--bg-page);
-  }
-
-  .btn-cobalt:hover:not(:disabled) {
-    background-color: #72a9ff;
-    border-color: #72a9ff;
-  }
-
-  .btn-orange {
-    background-color: var(--accent-orange);
-    border-color: var(--accent-orange);
-    color: var(--bg-page);
-  }
-
-  .btn-orange:hover:not(:disabled) {
-    background-color: #ff7c36;
-    border-color: #ff7c36;
-  }
-
-  :root[data-theme="light"] .btn-cobalt,
-  :root[data-theme="light"] .btn-orange,
-  :root[data-theme="light"] .badge-verified {
-    color: #ffffff;
+  .btn-primary {
+    border-color: var(--border-hover);
+    font-weight: 600;
   }
 
   /* Copy Chip */
@@ -594,33 +553,7 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    word-break: break-all;
-  }
-
-  /* Badges */
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border-radius: var(--radius-badge);
-    font-size: 12px;
-    line-height: 16px;
-    font-weight: 400;
-    white-space: nowrap;
-  }
-
-  .badge-verified {
-    background-color: var(--status-emerald);
-    color: var(--bg-page);
-    font-weight: 500;
-    transition: opacity 250ms ease;
-  }
-
-  .badge-logonly {
-    background-color: var(--bg-raised);
-    border: 1px solid var(--border);
-    color: var(--ink-muted);
+    overflow-wrap: anywhere;
   }
 
   .source-tag {
@@ -636,11 +569,6 @@
     background-color: var(--bg-raised);
     border: 1px solid var(--border);
     color: var(--ink-muted);
-  }
-
-  .source-tag.db {
-    border-color: rgba(91, 155, 255, 0.35);
-    color: var(--accent-cobalt);
   }
 
   .btn-danger {
@@ -694,7 +622,7 @@
   }
 
   .inline-input:focus {
-    border-color: var(--accent-cobalt);
+    border-color: var(--ink-primary);
     outline: 2px solid var(--accent-orange);
     outline-offset: 2px;
   }
@@ -706,73 +634,149 @@
     color: var(--status-coral);
   }
 
-  /* Site Cards */
-  .site-stack {
+  [hidden] { display: none !important; }
+  .settings-tabs {
+    display: flex;
+    gap: 14px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 22px;
+  }
+  .settings-tabs a {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--ink-muted);
+    border-bottom: 2px solid transparent;
+    padding: 12px 16px;
+    margin-bottom: -1px;
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .settings-tabs a:hover { color: var(--ink-primary); }
+  .settings-tabs a[aria-current] { color: light-dark(#537300,#c4f143); border-color: currentColor; }
+  .settings-tabs span {
+    background: var(--bg-raised);
+    padding: 1px 6px;
+    border-radius: 6px;
+    font: 12px/16px var(--font-mono);
+    color: var(--ink-body);
+  }
+  .hub-note {
+    border-top: 1px solid var(--border);
+    margin-top: 16px;
+    padding-top: 14px;
+    color: var(--ink-muted);
+    line-height: 2;
+  }
+  .site-manager {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    padding: 0;
+    overflow: hidden;
+  }
+  .site-rail {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    min-height: 0;
+    border-right: 1px solid var(--border);
   }
-
-  .site-card {
-    background-color: var(--bg-panel);
+  .rail-tools {
+    padding: 14px;
+    display: flex;
+    gap: 10px;
+    flex-direction: column;
+    border-bottom: 1px solid var(--border);
+  }
+  .rail-tools button { justify-content: center; }
+  #siteSwitcher { display: none; }
+  #siteFilter {
+    width: 100%;
+    padding: 7px 10px;
+    background: var(--code-bg);
     border: 1px solid var(--border);
-    border-radius: var(--radius-panel);
-    padding: 18px;
-    scroll-margin-top: 72px;
+    border-radius: 6px;
+    color: var(--ink-primary);
+    font: inherit;
   }
-
-  .site-card.is-hidden {
-    display: none;
+  .rail-list {
+    position: relative;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    flex: 1 1 auto;
+    max-height: clamp(180px, calc(100dvh - 330px), 560px);
   }
-
-  .site-card-header {
+  .rail-list a {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .site-identity {
-    display: flex;
-    align-items: baseline;
+    padding: 9px 16px;
     gap: 10px;
-    flex-wrap: wrap;
   }
-
-  .site-name {
-    font-size: 14px;
-    line-height: 20px;
-    font-weight: 500;
-    color: var(--ink-primary);
+  .rail-list a:hover { background: var(--bg-hover); }
+  .rail-list a:focus-visible { outline-offset: -2px; }
+  .rail-list a[aria-current] {
+    background: var(--bg-raised);
+    box-shadow: inset 3px 0 0 #4ade80;
   }
-
-  .site-name a:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-
-  .site-domain {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 18px;
-    color: var(--ink-muted);
-  }
-
-  .site-goals-row {
+  .rail-id { min-width: 0; }
+  .rail-id > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail-id b { color: var(--ink-primary); font-weight: 600; }
+  .rail-id small { color: light-dark(#525763,#6b7280); font-size: 12px; }
+  .rail-meta { display: grid; justify-items: end; gap: 6px; flex: none; color: var(--ink-muted); font-size: 11px; }
+  #filterEmpty { padding: 14px; }
+  [data-status] { color: var(--ink-muted); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  [data-status]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
+  [data-status="d.js verified"] { color: var(--status-emerald); }
+  [data-status="d.js verified"]::before { background: #4ade80; }
+  [data-status="probe error"] { color: var(--status-coral); }
+  [data-status="probe error"]::before { background: #ef4444; }
+  .site-details { padding: 24px; min-width: 0; }
+  #addSiteForm { margin: 0 0 16px; }
+  #addSiteForm h2 { flex-basis: 100%; }
+  .site-card-header, .site-identity, .site-actions, .snippet-block {
     display: flex;
-    align-items: baseline;
-    gap: 12px;
-    margin-bottom: 14px;
+    align-items: center;
     flex-wrap: wrap;
+    gap: 10px;
   }
-
-  .site-row-label {
-    font-size: 12px;
-    line-height: 18px;
-    color: var(--ink-muted);
-    width: 72px;
-    flex-shrink: 0;
+  .site-card-header { justify-content: space-between; padding-bottom: 20px; }
+  .site-identity { gap: 4px 10px; }
+  .site-name { font-size: 18px; font-weight: 600; color: var(--ink-primary); }
+  .site-name a:hover { color: var(--accent-orange); }
+  .site-domain { flex-basis: 100%; color: var(--ink-muted); }
+  .probe-btn small { font-size: inherit; color: var(--ink-muted); }
+  .del-site-btn { background: transparent; color: var(--ink-muted); }
+  .del-site-btn:hover:not(:disabled) { color: var(--status-coral); }
+  .site-card h3 { color: var(--ink-primary); font: 600 14px/20px var(--font-sans); margin-bottom: 12px; }
+  .site-goals-row, .tracking { border-top: 1px solid var(--border); padding-top: 20px; }
+  .site-goals-row { padding-bottom: 20px; }
+  .snippet-options { display: inline-flex; padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+  .snippet-options button { padding: 6px 10px; color: var(--ink-muted); font-size: 12px; border-radius: 5px; }
+  .snippet-options button[aria-pressed=true] { color: var(--ink-primary); background: var(--bg-raised); }
+  .snippet-block {
+    flex-wrap: nowrap;
+    margin-top: 12px;
+    padding: 12px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .snippet-block code { flex: 1; min-width: 0; color: var(--ink-body); }
+  .snippet-block button { flex: none; }
+  @media (max-width: 759px) {
+    .settings-tabs { gap: 0; justify-content: space-between; margin-bottom: 16px; }
+    .settings-tabs a { gap: 3px; padding: 10px 1px; font-size: clamp(12px,3.5vw,14px); }
+    .settings-tabs span { font-size: 10px; padding: 0 4px; }
+    .site-manager { grid-template-columns: minmax(0,1fr); }
+    .site-rail { border: none; }
+    .rail-tools { flex-direction: row; }
+    #siteSwitcher { display: block; flex: 1; min-width: 0; max-width: none; appearance: auto; padding-right: 4px; }
+    #siteFilter, .rail-list { display: none; }
+    .site-details { padding: 16px; }
+    .snippet-options button { padding: 6px; }
+    .snippet-block { flex-direction: column; align-items: stretch; }
+    .snippet-block code { flex: none; }
+    .snippet-block button { align-self: flex-end; }
   }
 
   .goal-list {
@@ -802,51 +806,25 @@
   }
 
   .goal-empty {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 12px;
     line-height: 18px;
     color: var(--ink-muted);
   }
 
-  .snippet-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-
-  .snippet-block {
-    background-color: var(--bg-raised);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .snippet-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .snippet-label {
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--ink-body);
-    font-weight: 500;
-  }
-
   .snippet-tag {
+    display: inline-block;
+    padding: 2px 6px;
+    line-height: 14px;
     font-size: 11px;
-    color: var(--accent-orange);
-    font-weight: 400;
+    color: var(--recommend);
+    background: rgba(249, 115, 22, 0.14);
+    border-radius: var(--radius-badge);
     margin-left: 4px;
   }
 
   .snippet-code {
+    max-width: 100%;
     font-family: var(--font-mono);
     font-size: 11.5px;
     line-height: 17px;
@@ -856,74 +834,41 @@
     padding-bottom: 2px;
   }
 
-  /* Footer */
-  .footer {
-    width: 100%;
-    background-color: var(--bg-footer);
-    border-top: 1px solid var(--border);
-    padding: 40px 32px;
-    min-height: 160px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .footer-inner {
-    width: 100%;
-    max-width: 936px;
-    text-align: center;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 18px;
-    color: var(--ink-muted);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
   .footer-cmd {
+    display: inline-block;
+    font: 12px/18px var(--font-mono);
     color: var(--ink-body);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    text-decoration-thickness: 1px;
-    text-decoration-color: var(--border-hover);
+    background: var(--bg-raised);
+    padding: 1px 6px;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
-
-  /* Reveal Motion (visible by default so sections work without JS) */
-  .reveal {
-    opacity: 1;
-    transform: none;
-  }
-
-  .reveal.is-visible {
-    opacity: 1;
-    transform: none;
-  }
+  .site-identity, .goal-pill, .webhook-grid > * { min-width: 0; overflow-wrap: anywhere; }
+  .goal-pill { flex-wrap: wrap; }
+  p.goal-empty { font-size: 13px; line-height: 1.9; }
 
   /* Responsive */
   @media (max-width: 820px) {
     .webhook-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .snippet-grid {
-      grid-template-columns: 1fr;
-    }
+
   }
 
-  @media (max-width: 760px) {
+  @media (max-width: 759px) {
+    .topbar-left { gap: 6px; }
+    .nav-link.active { display: none; }
     .topbar {
+      gap: 6px;
       height: 54px;
       padding: 0 16px;
     }
-    .nav-link,
     .signout-link span {
       display: none;
     }
     .main {
-      padding: 20px 16px 36px;
-    }
-    .section {
-      margin-top: 28px;
+      padding: 16px;
     }
     .setting-row {
       flex-direction: column;
@@ -934,27 +879,33 @@
       text-align: left;
       font-size: 11px;
     }
-    .site-card {
-      padding: 16px;
-    }
-    .footer {
-      padding: 30px 16px;
-      min-height: 130px;
-    }
-    .footer-inner {
-      font-size: 11px;
-    }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .reveal {
-      opacity: 1;
-      transform: none;
-      transition: none;
+  @media (max-width: 759px) {
+    [data-pane="hub"] .setting-row {
+      flex-direction: row;
+      align-items: baseline;
+      gap: 10px;
+      padding: 8px 0;
     }
-    .btn, .copy-chip, .icon-btn, .badge-verified {
-      transition: none;
-    }
+    [data-pane="hub"] .setting-value { text-align: right; }
+    .hub-note { line-height: 1.7; }
+    .snippet-options button { white-space: nowrap; }
+    .snippet-options .snippet-tag { margin-left: 1px; padding-inline: 4px; font-size: 10px; }
+  }
+  @media (max-width: 360px), (max-height: 680px) {
+    .page-header { margin-bottom: 6px; }
+    .settings-tabs { margin-bottom: 12px; }
+    .site-goals-row, .tracking { padding-top: 14px; }
+    .site-card-header, .site-goals-row { padding-bottom: 14px; }
+    .site-card h3 { margin-bottom: 8px; }
+    .snippet-options button { font-size: 11px; padding-inline: 4px; }
+    .topbar-right { gap: 4px; }
+    .signout-link { margin-left: 0; padding-inline: 5px; }
+    .nav-link { padding-inline: 3px; }
+    .hub-note { font-size: 12px; }
+    [data-pane="hub"] { padding: 13px; }
+    [data-pane="hub"] .setting-row { padding: 6px 0; }
   }
 </style>
 </head>
@@ -966,19 +917,8 @@
     <div class="topbar-left">
       <a href="/?hours=24" class="wordmark" aria-label="derecho home">derecho<span class="wordmark-slash">/</span></a>
 
-      <div class="site-select-wrap">
-        <select id="siteSwitcher" class="site-select" aria-label="Switch site">
-          <option value="all" {% if selected_site.is_none() %}selected{% endif %}>All sites</option>
-          {% for s in sites %}
-          <option value="{{ s }}" {% if selected_site.as_deref() == Some(s.as_str()) %}selected{% endif %}>{{ s }}</option>
-          {% endfor %}
-        </select>
-        <svg class="site-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
-      </div>
-
-      <a href="/?hours=24" class="nav-link">Overview</a>
+      <a href="/?hours=24" class="nav-link">Sites</a>
+      <a href="/?view=fleet" class="nav-link">Fleet</a>
       <a href="/settings" class="nav-link active">Settings</a>
     </div>
 
@@ -1006,24 +946,130 @@
       <h1 class="page-title">Settings</h1>
     </div>
 
-    <!-- Account & Hub Settings -->
-    <section class="panel" aria-labelledby="hub-settings-title">
+    <nav class="settings-tabs" aria-label="Settings">
+      <a href="/settings" data-tab="sites" aria-current="page">Sites <span>{{ site_items.len() }}</span></a>
+      <a href="?tab=access" data-tab="access">Access &amp; API</a>
+      <a href="?tab=hub" data-tab="hub">Hub</a>
+      <a href="?tab=webhooks" data-tab="webhooks">Webhooks</a>
+    </nav>
+
+    <section class="panel site-manager" data-pane="sites" aria-label="Sites">
+      <aside class="site-rail">
+        <div class="rail-tools">
+          {% if !site_items.is_empty() %}
+          <select class="site-select" id="siteSwitcher" aria-label="Select site">
+            {% for item in site_items %}
+            <option value="{{ item.site_id }}" {% if selected_site.as_deref() == Some(item.site_id.as_str()) %}selected{% endif %}>{{ item.site_id }} · {{ item.primary_domain }}</option>
+            {% endfor %}
+          </select>
+          {% endif %}
+          <button type="button" class="btn" id="toggleAddSiteBtn" aria-controls="addSiteForm" aria-expanded="false">+ Add site</button>
+          {% if site_items.len() > 8 %}
+          <input type="search" id="siteFilter" placeholder="Filter sites" aria-label="Filter sites" autocomplete="off">
+          {% endif %}
+        </div>
+        <nav class="rail-list" aria-label="Configured sites">
+          {% for item in site_items %}
+          <a href="?site={{ item.site_id }}" data-site="{{ item.site_id }}" data-domains="{{ item.domains_csv }}"
+             {% if selected_site.as_deref() == Some(item.site_id.as_str()) %}aria-current="true"{% endif %}>
+            <span class="rail-id"><b>{{ item.site_id }}</b><small title="{{ item.domains_csv }}">{{ item.primary_domain }}</small></span>
+            <span class="rail-meta">
+              <i data-status="{{ item.probe_label }}" title="{{ item.probe_label }}" role="img" aria-label="{{ item.probe_label }}"></i>
+              {% if item.goals.is_empty() %}—{% else %}{{ item.goals.len() }} goal{% if item.goals.len() != 1 %}s{% endif %}{% endif %}
+            </span>
+          </a>
+          {% endfor %}
+          <p class="goal-empty" id="filterEmpty" hidden>No matching sites</p>
+        </nav>
+      </aside>
+      <div class="site-details">
+        <form id="addSiteForm" class="inline-form">
+          <h2 class="panel-title">Add site</h2>
+          <input class="inline-input" name="id" aria-label="Site ID" placeholder="Site ID (e.g. myblog)" required>
+          <input class="inline-input" name="domains" aria-label="Domains" placeholder="Domains, separated by commas" required>
+          <button type="submit" class="btn btn-primary">Save site</button>
+          <span class="form-error" aria-live="polite"></span>
+        </form>
+        {% if site_items.is_empty() %}
+        <p class="goal-empty">No sites configured yet.</p>
+        {% endif %}
+        {% for item in site_items %}
+        <article class="site-card" data-site="{{ item.site_id }}" {% if selected_site.as_deref() != Some(item.site_id.as_str()) %}hidden{% endif %}>
+          <header class="site-card-header">
+            <div class="site-identity">
+              <h2 class="site-name"><a href="/?site={{ item.site_id }}&amp;hours=24">{{ item.site_id }}</a></h2>
+              <span class="source-tag">{{ item.source }}</span>
+              <p class="site-domain">{{ item.domains_csv }}</p>
+            </div>
+            <div class="site-actions">
+              <span data-status="{{ item.probe_label }}">{{ item.probe_label }}</span>
+              <button type="button" class="btn probe-btn">Check d.js <small>· all sites</small></button>
+              {% if item.is_db %}
+              <button type="button" class="btn del-site-btn" data-site="{{ item.site_id }}">Delete</button>
+              {% endif %}
+            </div>
+          </header>
+          <div class="site-goals-row">
+            <h3>Goals</h3>
+            <div class="goal-list">
+              {% if item.goals.is_empty() %}
+              <span class="goal-empty">None configured</span>
+              {% else %}
+              {% for g in item.goals %}
+              <span class="goal-pill">
+                {{ g.name }} · <code>{{ g.rule }}</code>
+                {% if g.is_db %}
+                <button type="button" class="goal-del" data-site="{{ item.site_id }}" data-goal="{{ g.name }}" title="Remove goal" aria-label="Remove {{ g.name }}">&times;</button>
+                {% endif %}
+              </span>
+              {% endfor %}
+              {% endif %}
+              <button type="button" class="copy-chip toggle-goal-btn" data-site="{{ item.site_id }}">+ Goal</button>
+            </div>
+          </div>
+          <form class="inline-form add-goal-form" data-site="{{ item.site_id }}" style="margin-top: 0; margin-bottom: 14px">
+            <input class="inline-input" name="name" type="text" placeholder="Goal name (e.g. Signup)" required style="flex: 0 1 180px" />
+            <select class="site-select" name="kind" aria-label="Goal match type">
+              <option value="event">JS Event</option>
+              <option value="path">Page Path</option>
+            </select>
+            <input class="inline-input" name="target" type="text" placeholder="signup, /pricing, or /blog/*" required />
+            <button type="submit" class="btn btn-primary">Add goal</button>
+            <span class="form-error" aria-live="polite"></span>
+          </form>
+          <div class="tracking">
+            <h3>Tracking snippet</h3>
+            <div class="snippet-options" role="group" aria-label="Tracking snippet source">
+              <button type="button" aria-pressed="true" data-snippet="{{ item.first_party_snippet }}">First-party <span class="snippet-tag">recommended</span></button>
+              <button type="button" aria-pressed="false" data-snippet="{{ item.hub_snippet }}">Hub-hosted</button>
+            </div>
+            <div class="snippet-block">
+              <code tabindex="0" class="snippet-code">{{ item.first_party_snippet }}</code>
+              <button type="button" class="copy-chip" data-copy="{{ item.first_party_snippet }}"><span>Copy</span></button>
+            </div>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="panel" data-pane="access" hidden aria-labelledby="access-title">
       <div class="panel-header">
-        <h2 id="hub-settings-title" class="panel-title">Account &amp; Hub Settings</h2>
+        <h2 id="access-title" class="panel-title">Access &amp; API</h2>
         <span class="panel-meta">{{ mode_label }} · v{{ hub_version }}</span>
       </div>
 
       <div class="setting-list">
         <div class="setting-row">
           <span class="setting-label">Dashboard auth</span>
-          <span class="setting-value">{{ auth_summary }}</span>
+          <span class="setting-value{% if !has_auth %} auth-open{% endif %}">{{ auth_summary }}</span>
         </div>
         {% if !password_toml_owned %}
-        <div class="setting-row" style="align-items:center;gap:12px;flex-wrap:wrap;">
-          <span class="setting-label">Dashboard password</span>
+        <div class="setting-row">
+          <label for="pw-new" class="setting-label">Dashboard password</label>
           <form id="pw-form" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;" onsubmit="saveDashboardPassword(event)">
             <input id="pw-new" type="password" minlength="8" required placeholder="New password (8+ chars)" autocomplete="new-password" style="background:var(--bg-raised);border:1px solid var(--border);border-radius:6px;color:var(--ink-primary);padding:5px 10px;font-size:12px;width:190px;" />
-            <button type="submit" class="btn btn-cobalt" id="pw-save-btn">Save password</button>
+            <button type="submit" class="btn btn-primary" id="pw-save-btn">Save password</button>
             <span id="pw-status" style="font-size:12px;color:var(--ink-muted);"></span>
           </form>
         </div>
@@ -1063,8 +1109,30 @@
         {% endif %}
         <div class="setting-row">
           <span class="setting-label">Agent tokens</span>
-          <span class="setting-value"><span class="accent-cobalt">{{ agent_token_count }}</span> configured</span>
+          <span class="setting-value"><span class="token-count">{{ agent_token_count }}</span> configured</span>
         </div>
+        <div class="setting-row">
+          <span class="setting-label">MCP endpoint</span>
+          <div class="setting-value-group">
+            <span class="setting-value">POST {{ hub_origin }}/mcp</span>
+            <button type="button" class="copy-chip" data-copy="{{ hub_origin }}/mcp" aria-label="Copy MCP endpoint">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" data-pane="hub" hidden aria-labelledby="hub-settings-title">
+      <div class="panel-header">
+        <h2 id="hub-settings-title" class="panel-title">Hub configuration</h2>
+        <code class="footer-cmd" title="Read-only startup configuration">server.toml</code>
+      </div>
+      <div class="setting-list">
         <div class="setting-row">
           <span class="setting-label">Retention</span>
           <span class="setting-value">{{ retention_days }} days</span>
@@ -1093,33 +1161,21 @@
           <span class="setting-label">Database</span>
           <span class="setting-value">{{ db_path }}</span>
         </div>
-        <div class="setting-row">
-          <span class="setting-label">MCP endpoint</span>
-          <div class="setting-value-group">
-            <span class="setting-value">POST {{ hub_origin }}/mcp</span>
-            <button type="button" class="copy-chip" data-copy="{{ hub_origin }}/mcp" aria-label="Copy MCP endpoint">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-              <span>Copy</span>
-            </button>
-          </div>
-        </div>
       </div>
+      <footer class="hub-note">
+        <p><code class="footer-cmd">server.toml</code> loads at startup. Entries marked <code class="footer-cmd">DB</code> update immediately through Settings or <code class="footer-cmd">POST /mcp</code>.</p>
+        <p>SQLite import <code class="footer-cmd">derecho config-import</code> · First-party proxy <code class="footer-cmd">derecho snippet nginx-proxy</code></p>
+      </footer>
     </section>
 
-    <!-- 01 Webhooks -->
-    <section class="section reveal" aria-labelledby="webhooks-title">
+    <!-- Webhooks -->
+    <section class="panel" data-pane="webhooks" hidden aria-labelledby="webhooks-title">
       <div class="section-header">
-        <div class="section-title-group">
-          <span class="section-num">01</span>
-          <h2 id="webhooks-title" class="section-title">Webhooks</h2>
-        </div>
+        <h2 id="webhooks-title" class="panel-title">Webhooks</h2>
         <button type="button" id="toggleAddWebhookBtn" class="btn">+ Add webhook</button>
       </div>
 
-      <div class="panel">
+      <div>
         {% if webhooks.is_empty() %}
         <p class="goal-empty">No webhooks configured yet. Add one here, via MCP (<code class="footer-cmd">add_webhook</code>), or in <code class="footer-cmd">server.toml</code>.</p>
         {% else %}
@@ -1129,7 +1185,7 @@
             <span id="webhookStatus" class="inline-status" aria-live="polite"></span>
           </div>
           <div class="webhook-actions">
-            <button type="button" id="sendTestBtn" class="btn btn-orange">Send test</button>
+            <button type="button" id="sendTestBtn" class="btn">Send test</button>
           </div>
         </div>
 
@@ -1174,125 +1230,13 @@
           <input class="inline-input" name="url" type="url" placeholder="https://discord.com/api/webhooks/..." required />
           <input class="inline-input" name="secret" type="password" placeholder="Optional HMAC secret" style="flex: 0 1 180px" />
           <input class="inline-input" name="events" type="text" placeholder="Events (default: *)" style="flex: 0 1 180px" />
-          <button type="submit" class="btn btn-cobalt">Save webhook</button>
+          <button type="submit" class="btn btn-primary">Save webhook</button>
           <span class="form-error" aria-live="polite"></span>
         </form>
       </div>
     </section>
 
-    <!-- 02 Site Settings -->
-    <section class="section reveal" aria-labelledby="sites-title">
-      <div class="section-header">
-        <div class="section-title-group">
-          <span class="section-num">02</span>
-          <h2 id="sites-title" class="section-title">Site Settings</h2>
-        </div>
-        <div style="display: inline-flex; align-items: center; gap: 8px">
-          <button type="button" id="toggleAddSiteBtn" class="btn">+ Add site</button>
-          <button type="button" id="checkQjsBtn" class="btn btn-cobalt">Check d.js</button>
-        </div>
-      </div>
-
-      <form id="addSiteForm" class="inline-form" style="margin-top: 0; margin-bottom: 14px">
-        <input class="inline-input" name="id" type="text" placeholder="site-id (e.g. myblog)" required style="flex: 0 1 180px" />
-        <input class="inline-input" name="domains" type="text" placeholder="Domains (comma-separated, e.g. myblog.com, www.myblog.com)" required />
-        <button type="submit" class="btn btn-cobalt">Save site</button>
-        <span class="form-error" aria-live="polite"></span>
-      </form>
-
-      {% if site_items.is_empty() %}
-      <div class="panel">
-        <p class="goal-empty">No sites configured yet.</p>
-      </div>
-      {% else %}
-      <div class="site-stack" id="siteStack">
-        {% for item in site_items %}
-        <article class="site-card reveal" id="site-{{ item.site_id }}" data-site="{{ item.site_id }}">
-          <div class="site-card-header">
-            <div class="site-identity">
-              <h3 class="site-name"><a href="/?site={{ item.site_id }}&hours=24">{{ item.site_id }}</a></h3>
-              <span class="site-domain">{{ item.domains_csv }}</span>
-              <span class="source-tag {{ item.source }}">{{ item.source }}</span>
-            </div>
-            <div style="display: inline-flex; align-items: center; gap: 8px">
-              {% if item.probe_label == "d.js verified" %}
-              <span class="badge badge-verified">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                {{ item.probe_label }}
-              </span>
-              {% else %}
-              <span class="badge badge-logonly">{{ item.probe_label }}</span>
-              {% endif %}
-              {% if item.is_db %}
-              <button type="button" class="btn btn-danger del-site-btn" data-site="{{ item.site_id }}" style="padding: 2px 8px; font-size: 11px">Delete</button>
-              {% endif %}
-            </div>
-          </div>
-          <div class="rule"></div>
-          <div class="site-goals-row">
-            <span class="site-row-label">Goals</span>
-            <div class="goal-list">
-              {% if item.goals.is_empty() %}
-              <span class="goal-empty">None configured</span>
-              {% else %}
-              {% for g in item.goals %}
-              <span class="goal-pill">
-                {{ g.name }} <code>{{ g.rule }}</code>
-                {% if g.is_db %}
-                <button type="button" class="goal-del" data-site="{{ item.site_id }}" data-goal="{{ g.name }}" title="Remove goal" aria-label="Remove goal">&times;</button>
-                {% endif %}
-              </span>
-              {% endfor %}
-              {% endif %}
-              <button type="button" class="copy-chip toggle-goal-btn" data-site="{{ item.site_id }}">+ Goal</button>
-            </div>
-          </div>
-          <form class="inline-form add-goal-form" data-site="{{ item.site_id }}" style="margin-top: 0; margin-bottom: 14px">
-            <input class="inline-input" name="name" type="text" placeholder="Goal name (e.g. Signup)" required style="flex: 0 1 180px" />
-            <select class="site-select" name="kind" aria-label="Goal match type">
-              <option value="event">JS Event</option>
-              <option value="path">Page Path</option>
-            </select>
-            <input class="inline-input" name="target" type="text" placeholder="signup, /pricing, or /blog/*" required />
-            <button type="submit" class="btn btn-cobalt">Add goal</button>
-            <span class="form-error" aria-live="polite"></span>
-          </form>
-          <div class="snippet-grid">
-            <div class="snippet-block">
-              <div class="snippet-top">
-                <span class="snippet-label">First-party <span class="snippet-tag">recommended</span></span>
-                <button type="button" class="copy-chip" data-copy="{{ item.first_party_snippet }}">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <code class="snippet-code">{{ item.first_party_snippet }}</code>
-            </div>
-            <div class="snippet-block">
-              <div class="snippet-top">
-                <span class="snippet-label">Hub-hosted</span>
-                <button type="button" class="copy-chip" data-copy="{{ item.hub_snippet }}">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <code class="snippet-code">{{ item.hub_snippet }}</code>
-            </div>
-          </div>
-        </article>
-        {% endfor %}
-      </div>
-      {% endif %}
-    </section>
   </main>
-
-  <!-- Footer -->
-  <footer class="footer">
-    <div class="footer-inner">
-      <p>Boot &amp; auth settings live in read-only <span class="footer-cmd">server.toml</span>. Sites, goals, and webhooks tagged <span class="footer-cmd">db</span> update live via Settings or <span class="footer-cmd">POST /mcp</span> with zero restart.</p>
-      <p>Run <span class="footer-cmd">derecho config-import</span> to migrate TOML entries into SQLite, or <span class="footer-cmd">derecho snippet nginx-proxy</span> for first-party /_d.js rules.</p>
-    </div>
-  </footer>
 
 <script>
   (function () {
@@ -1324,6 +1268,7 @@
     document.querySelectorAll('.copy-chip').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         const text = btn.getAttribute('data-copy') || '';
+        const original = btn.closest('.tracking') ? 'Copy' : COPY_ICON;
         if (!text) return;
         let copied = false;
         try {
@@ -1344,36 +1289,95 @@
             document.body.removeChild(ta);
           } catch (_) {}
         }
+        if (btn.dataset.copy !== text) return;
         if (copied) {
           btn.classList.add('is-copied');
-          btn.innerHTML = CHECK_ICON;
+          btn.innerHTML = original === 'Copy' ? 'Copied' : CHECK_ICON;
         }
         clearTimeout(btn._copyTimer);
         btn._copyTimer = setTimeout(function () {
           btn.classList.remove('is-copied');
-          btn.innerHTML = COPY_ICON;
+          btn.innerHTML = original;
         }, 1200);
       });
     });
 
-    // Site switcher filter (also applies initial ?site=... selection)
+    const tabs = [...document.querySelectorAll('[data-tab]')];
+    const panes = document.querySelectorAll('[data-pane]');
+    const links = [...document.querySelectorAll('.rail-list a')];
+    const cards = document.querySelectorAll('.site-card');
     const switcher = document.getElementById('siteSwitcher');
-    const siteCards = document.querySelectorAll('.site-card');
-    function applySiteFilter(selected) {
-      siteCards.forEach(function (card) {
-        if (selected === 'all' || card.getAttribute('data-site') === selected) {
-          card.classList.remove('is-hidden');
-        } else {
-          card.classList.add('is-hidden');
+    const filter = document.getElementById('siteFilter');
+    const siteTab = tabs[0];
+
+    function filterSites() {
+      const query = filter.value.trim().toLowerCase();
+      for (const link of links) {
+        link.hidden = ![link.dataset.site, link.dataset.domains].some(s => s.toLowerCase().includes(query));
+      }
+      document.getElementById('filterEmpty').hidden = links.some(link => !link.hidden);
+    }
+    if (filter) filter.addEventListener('input', filterSites);
+
+    function showSettings() {
+      const params = new URLSearchParams(location.search);
+      const active = tabs.find(tab => tab.dataset.tab === params.get('tab')) || siteTab;
+      for (const tab of tabs) {
+        if (tab === active) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+      }
+      for (const pane of panes) pane.hidden = pane.dataset.pane !== active.dataset.tab;
+      if (active !== siteTab || !links.length) return;
+
+      const selected = links.find(link => link.dataset.site === params.get('site')) || links[0];
+      if (selected.hidden && filter) {
+        filter.value = '';
+        filterSites();
+      }
+      siteTab.href = selected.href;
+      switcher.value = selected.dataset.site;
+      for (const link of links) {
+        if (link === selected) link.setAttribute('aria-current', 'true');
+        else link.removeAttribute('aria-current');
+      }
+      for (const card of cards) card.hidden = card.dataset.site !== switcher.value;
+      const list = selected.parentElement;
+      const offset = selected.offsetTop - list.scrollTop;
+      if (offset < 0 || offset + selected.offsetHeight > list.clientHeight)
+        list.scrollTop = selected.offsetTop - (list.clientHeight - selected.offsetHeight) / 2;
+    }
+
+    function navigate(url) {
+      if (location.href !== url) history.pushState(null, '', url);
+      showSettings();
+    }
+    for (const link of [...tabs, ...links]) {
+      link.addEventListener('click', event => {
+        if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate(link.href);
+      });
+    }
+    if (switcher) switcher.addEventListener('change', () => navigate(links[switcher.selectedIndex].href));
+    window.addEventListener('popstate', showSettings);
+    showSettings();
+
+    document.querySelectorAll('[data-snippet]').forEach(button => {
+      button.addEventListener('click', () => {
+        const section = button.closest('.tracking');
+        for (const option of section.querySelectorAll('[data-snippet]')) {
+          option.setAttribute('aria-pressed', String(button === option));
         }
+        const code = section.querySelector('code');
+        code.textContent = button.dataset.snippet;
+        code.scrollLeft = 0;
+        const copy = section.querySelector('[data-copy]');
+        copy.dataset.copy = button.dataset.snippet;
+        copy.classList.remove('is-copied');
+        clearTimeout(copy._copyTimer);
+        copy.textContent = 'Copy';
       });
-    }
-    if (switcher) {
-      applySiteFilter(switcher.value);
-      switcher.addEventListener('change', function () {
-        applySiteFilter(switcher.value);
-      });
-    }
+    });
 
     // Webhook Send test (live POST /api/v1/webhooks/test)
     const sendTestBtn = document.getElementById('sendTestBtn');
@@ -1407,22 +1411,19 @@
       });
     }
 
-    // Check d.js live probe (POST /api/v1/probe)
-    const checkQjsBtn = document.getElementById('checkQjsBtn');
-    if (checkQjsBtn) {
-      checkQjsBtn.addEventListener('click', async function () {
-        const originalText = checkQjsBtn.textContent;
-        checkQjsBtn.disabled = true;
-        checkQjsBtn.textContent = 'Checking…';
-        try {
-          await fetch('/api/v1/probe', { method: 'POST', credentials: 'same-origin' });
-          window.location.reload();
-        } catch (_) {
-          checkQjsBtn.textContent = originalText;
-          checkQjsBtn.disabled = false;
-        }
-      });
-    }
+    // The hub checks the whole catalog in one request.
+    const probes = document.querySelectorAll('.probe-btn');
+    probes.forEach(btn => btn.addEventListener('click', async () => {
+      probes.forEach(el => { el.disabled = true; el.textContent = 'Checking…'; });
+      try {
+        const res = await fetch('/api/v1/probe', { method: 'POST', credentials: 'same-origin' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        window.location.reload();
+      } catch (err) {
+        probes.forEach(el => { el.disabled = false; el.textContent = 'Check d.js · all sites'; });
+        alert('Could not check d.js: ' + err.message);
+      }
+    }));
 
     // Inline catalog forms (Add/Delete Site, Goal, Webhook)
     async function apiMutate(url, method, body) {
@@ -1485,7 +1486,10 @@
     const addSiteForm = document.getElementById('addSiteForm');
     if (toggleAddSiteBtn && addSiteForm) {
       toggleAddSiteBtn.addEventListener('click', function () {
-        addSiteForm.classList.toggle('open');
+        const open = addSiteForm.classList.toggle('open');
+        toggleAddSiteBtn.setAttribute('aria-expanded', String(open));
+        toggleAddSiteBtn.textContent = open ? 'Cancel' : '+ Add site';
+        if (open) addSiteForm.elements.namedItem('id').focus();
       });
       addSiteForm.addEventListener('submit', async function (e) {
         e.preventDefault();
@@ -1498,7 +1502,7 @@
             id: (fd.get('id') || '').toString().trim(),
             domains: domains
           });
-          window.location.reload();
+          window.location.assign('/settings?site=' + encodeURIComponent(fd.get('id').trim()));
         } catch (err) {
           errEl.textContent = err.message;
         }
@@ -1511,7 +1515,7 @@
         if (!confirm('Delete site "' + sid + '" from settings? Historical stats are preserved.')) return;
         try {
           await apiMutate('/api/v1/sites/' + encodeURIComponent(sid), 'DELETE');
-          window.location.reload();
+          window.location.assign('/settings');
         } catch (err) {
           alert(err.message);
         }
@@ -1560,22 +1564,6 @@
       });
     });
 
-    // Scroll reveal
-    const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const reveals = document.querySelectorAll('.reveal');
-    if (prefersReduced || !('IntersectionObserver' in window)) {
-      reveals.forEach(function (el) { el.classList.add('is-visible'); });
-    } else {
-      const io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible');
-            io.unobserve(entry.target);
-          }
-        });
-      }, { threshold: 0.05 });
-      reveals.forEach(function (el) { io.observe(el); });
-    }
   })();
 </script>
 </body>

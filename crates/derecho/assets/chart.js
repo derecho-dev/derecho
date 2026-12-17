@@ -107,6 +107,8 @@
       if (hours) next.searchParams.set("hours", hours);
       for (const k of ["end", "live"])
         if (cur.searchParams.has(k)) next.searchParams.set(k, cur.searchParams.get(k));
+      if (siteSelect.value !== "all" && cur.searchParams.has("tab"))
+        next.searchParams.set("tab", cur.searchParams.get("tab"));
       window.location.href = next.toString();
     });
   }
@@ -136,60 +138,106 @@
   }
   formatTimestamps(document);
 
-  // 3b. In-place tab & pagination swap for Recent activity (zero scroll jump)
-  const recentEl = document.getElementById("recent");
-  if (recentEl) {
-    recentEl.addEventListener("click", async (e) => {
-      const link = e.target.closest(".segmented a, .pager a");
-      if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      e.preventDefault();
-      try {
-        const res = await fetch(link.href, { credentials: "same-origin" });
-        if (!res.ok) {
-          window.location.href = link.href;
-          return;
-        }
-        const doc = new DOMParser().parseFromString(await res.text(), "text/html");
-        const next = doc.getElementById("recent");
-        if (next) {
-          recentEl.innerHTML = next.innerHTML;
-          formatTimestamps(recentEl);
-          history.replaceState(null, "", link.href);
-        }
-      } catch (_) {
-        window.location.href = link.href;
+  // Keep the chart and expanded details mounted across report views.
+  const rail = document.querySelector(".funnel-rail");
+  if (rail) {
+    const list = rail.querySelector(".funnel-list");
+    const choices = [...list.querySelectorAll("button")];
+    const inactive = rail.querySelector(".idle-funnels");
+    const selectFunnel = (item) => {
+      for (const choice of choices) {
+        choice.setAttribute("aria-pressed", String(choice === item));
+        document.getElementById(choice.getAttribute("aria-controls")).hidden = choice !== item;
       }
-    });
+    };
+    for (const item of choices) item.onclick = () => selectFunnel(item);
+    if (inactive) inactive.onclick = () => {
+      const opening = inactive.getAttribute("aria-expanded") !== "true";
+      inactive.setAttribute("aria-expanded", String(opening));
+      const idle = choices.filter((choice) => choice.hasAttribute("data-inactive"));
+      if (!opening && idle.some((choice) => choice.getAttribute("aria-pressed") === "true"))
+        selectFunnel(choices[0]);
+      for (const choice of idle) choice.hidden = !opening;
+      list.scrollTop = opening ? idle[0].offsetTop - choices[0].offsetTop : 0;
+    };
   }
 
-  // 3b1. Cap breakdown tables to 8 visible rows with an inline Show all / Show top 8 toggle
-  const TABLE_COLLAPSE_LIMIT = 8;
-  document.querySelectorAll(".grid-2 .block .table-scroll").forEach((wrap) => {
-    const tbody = wrap.querySelector("tbody");
-    if (!tbody) return;
-    const rows = tbody.rows;
-    if (rows.length <= TABLE_COLLAPSE_LIMIT) return;
-    let expanded = false;
-    const apply = () => {
-      Array.from(rows).forEach((tr, idx) => {
-        tr.classList.toggle("row-collapsed", !expanded && idx >= TABLE_COLLAPSE_LIMIT);
-      });
-      btn.textContent = expanded ? `Show top ${TABLE_COLLAPSE_LIMIT}` : `Show all (${rows.length})`;
-    };
-    const bar = document.createElement("div");
-    bar.className = "table-expand";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "expand-btn";
-    btn.addEventListener("click", () => {
-      expanded = !expanded;
-      apply();
-    });
-    bar.appendChild(btn);
-    wrap.addEventListener("ranked", apply);
-    wrap.insertAdjacentElement("afterend", bar);
-    apply();
+  const tabs = [...document.querySelectorAll(".report-tabs a")];
+  const recentEl = document.getElementById("recent");
+  let reportTab = "overview", onReportTab;
+  let pendingFeed;
+  function feedKey(url) {
+    return ["activity", "rpage"].map((k) => url.searchParams.get(k)).join("/");
+  }
+  let loadedFeed = feedKey(new URL(location.href));
+  async function loadFeed(url) {
+    pendingFeed?.abort();
+    const request = pendingFeed = new AbortController();
+    try {
+      const res = await fetch(url, { credentials: "same-origin", signal: request.signal });
+      if (!res.ok) throw new Error("Activity unavailable");
+      const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      const next = doc.getElementById("recent");
+      if (request.signal.aborted) return;
+      if (!next) throw new Error("Missing activity");
+      recentEl.replaceChildren(...next.childNodes);
+      formatTimestamps(recentEl);
+      loadedFeed = feedKey(url);
+      history.replaceState(null, "", url);
+      updateTabLinks();
+    } catch (_) {
+      if (!request.signal.aborted) location.assign(url);
+    }
+  }
+  recentEl?.addEventListener("click", (e) => {
+    const link = e.target.closest(".segmented a, .pager a");
+    if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    loadFeed(new URL(link.href));
   });
+
+  function tabUrl(url, tab) {
+    if (tab === "overview") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    return url;
+  }
+  function updateTabLinks() {
+    for (const link of tabs) {
+      const url = new URL(location.href);
+      url.hash = "";
+      link.href = tabUrl(url, link.dataset.tab);
+      if (link.dataset.tab === reportTab) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    if (!tabs.length) return;
+    for (const link of document.querySelectorAll(".topbar .segmented a, .filter-bar a"))
+      link.href = tabUrl(new URL(link.href), reportTab);
+  }
+  function showReportTab() {
+    pendingFeed?.abort();
+    const url = new URL(location.href);
+    const legacy = { "#recent": "activity", "#ai-activity": "ai", "#funnels": "conversions" };
+    const tab = url.searchParams.get("tab") || legacy[url.hash];
+    reportTab = tabs.some((a) => a.dataset.tab === tab) ? tab : "overview";
+    if (legacy[url.hash]) url.hash = "";
+    history.replaceState(null, "", tabUrl(url, reportTab));
+    updateTabLinks();
+    for (const panel of document.querySelectorAll("[data-panel]"))
+      panel.hidden = !panel.dataset.panel.split(" ").includes(reportTab);
+    if (reportTab === "activity" && loadedFeed !== feedKey(url)) loadFeed(url);
+    onReportTab?.();
+  }
+  if (tabs.length) {
+    for (const link of tabs) link.onclick = (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (reportTab === link.dataset.tab) return;
+      history.pushState(null, "", link.href);
+      showReportTab();
+    };
+    window.addEventListener("popstate", showReportTab);
+    showReportTab();
+  }
 
   // 3b2. Manual d.js probe trigger on Fleet Health & Settings
   const probeBtn = document.getElementById("probe-btn");
@@ -335,25 +383,6 @@
     new ResizeObserver(updateEdges).observe(strip);
     updateEdges();
   }
-  const links = [...document.querySelectorAll(".report-nav a")];
-  if (links.length) {
-    const sections = links.map((link) => document.getElementById(link.hash.slice(1)));
-    const activeSection = () => {
-      const atBottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
-      const index = atBottom
-        ? links.length - 1
-        : Math.max(
-            0,
-            sections.findLastIndex((section) => section.getBoundingClientRect().top <= 125),
-          );
-      links.forEach((link, i) => {
-        if (i === index) link.setAttribute("aria-current", "location");
-        else link.removeAttribute("aria-current");
-      });
-    };
-    window.addEventListener("scroll", activeSection, { passive: true });
-    activeSection();
-  }
   const range = document.querySelector(".period");
   const stamp = (seconds) =>
     new Date(seconds * 1000).toLocaleString(undefined, {
@@ -421,83 +450,128 @@
       note.style.top = Math.max(12, Math.min(innerHeight - 220, rect.bottom + 6)) + "px";
     });
   }
-  // Scale each breakdown independently against its largest displayed count.
-  for (const table of document.querySelectorAll("table:has([data-bar])")) {
-    const cells = [...table.querySelectorAll("[data-bar]")];
-    const peak = Math.max(1, ...cells.map((cell) => Number(cell.dataset.bar)));
-    for (const cell of cells) cell.style.setProperty("--share", (100 * cell.dataset.bar) / peak + "%");
-  }
-
-  const signed = (n) => (n > 0 ? "+" : "") + n.toLocaleString();
-  document.querySelectorAll("table.ranking").forEach((table) => {
-    const body = table.tBodies[0],
-      rows = Array.from(body.rows);
-    const multi = table.classList.contains("providers");
-    const cells = [...table.querySelectorAll("[data-value]")];
-    for (const cell of cells) {
-      if (!cell.hasAttribute("data-old")) continue;
-      const old = +cell.dataset.old,
-        delta = +cell.dataset.value - old;
-      cell.textContent = delta === 0 ? "—" : signed(delta);
-      cell.title =
-        "Previous " +
-        old.toLocaleString() +
-        (old >= 20 ? " · " + signed(Math.round((delta * 100) / old)) + "%" : "");
-      cell.setAttribute("aria-label", "Change " + cell.textContent + ", " + cell.title);
+  // Compact cards always restore the original server ranking after exploration.
+  for (const list of document.querySelectorAll(".meters")) {
+    const card = list.closest(".instrument");
+    const explore = card.querySelector(".explore");
+    const rows = Array.from(list.children);
+    if (!explore) continue;
+    const fields = [...list.querySelectorAll("[data-old]")];
+    for (const field of fields) {
+      const old = Number(field.dataset.old),
+        change = Number(field.dataset.value) - old;
+      const delta = document.createElement("small");
+      delta.className = "expanded movement";
+      delta.textContent = (change > 0 ? "+" : "") + change.toLocaleString() + " vs prev";
+      delta.title = "Previous " + old.toLocaleString();
+      field.append(delta);
     }
-    if (!cells.some((c) => c.hasAttribute("data-old"))) {
-      table.querySelectorAll(".sort-change, .change").forEach((cell) => (cell.hidden = true));
-      return;
-    }
+    if (!fields.length || rows.length < 2) continue;
     const bar = document.createElement("div");
     bar.className = "sort-bar";
-    const modes = document.createElement("div");
-    modes.className = "sort-modes";
-    const [top, btn] = ["Top", "Biggest changes"].map((text, i) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(i === 0));
-      button.textContent = text;
-      modes.append(button);
-      return button;
-    });
     const select = document.createElement("select");
-    select.setAttribute("aria-label", "Rank providers by");
-    if (multi) {
-      ["Assistants", "Crawlers", "Referrals"].forEach((name, i) => {
-        if (rows.some((row) => row.cells[i + 1].querySelector(".change[data-old]")))
-          select.add(new Option(name, i));
-      });
-      if (select.querySelector('option[value="1"]')) select.value = "1";
+    select.setAttribute("aria-label", "Rank by");
+    if (card.classList.contains("provider-card")) {
+      const roles = ["assistants", "crawlers", "referrals"];
+      for (const role of roles) {
+        if (list.querySelector('[data-role="' + role + '"][data-old]'))
+          select.add(new Option(role, role));
+      }
       if (select.length > 1) bar.append(select);
     }
-    function sort() {
-      const movers = btn.getAttribute("aria-pressed") === "true";
+    const modes = document.createElement("div");
+    modes.className = "sort-modes";
+    const [top, changes] = ["Top", "Biggest changes"].map((text) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      modes.append(b);
+      return b;
+    });
+    function sort(movers) {
+      top.setAttribute("aria-pressed", String(!movers));
+      changes.setAttribute("aria-pressed", String(movers));
       const key = (row) => {
-        const cell = multi
-          ? row.cells[1 + Number(select.value)].querySelector(".change")
-          : row.querySelector(".change");
+        const cell = select.value ? row.querySelector('[data-role="' + select.value + '"]') : row;
         if (!cell || (movers && !cell.hasAttribute("data-old"))) return -1;
-        return movers ? Math.abs(+cell.dataset.value - +cell.dataset.old) : +cell.dataset.value;
+        return movers ? Math.abs(cell.dataset.value - cell.dataset.old) : Number(cell.dataset.value);
       };
-      [...rows].sort((a, b) => key(b) - key(a)).forEach((row) => body.append(row));
-      table.closest(".table-scroll").dispatchEvent(new Event("ranked"));
+      list.append(...[...rows].sort((a, b) => key(b) - key(a)));
     }
-    for (const mode of [top, btn])
-      mode.onclick = () => {
-        top.setAttribute("aria-pressed", String(mode === top));
-        btn.setAttribute("aria-pressed", String(mode === btn));
-        sort();
-      };
-    select.onchange = sort;
+    top.onclick = () => sort(false);
+    changes.onclick = () => sort(true);
+    select.onchange = () => sort(changes.getAttribute("aria-pressed") === "true");
     bar.append(modes);
-    const heading = table.closest(".block").querySelector("h2");
-    const header = document.createElement("div");
-    header.className = "ranking-head";
-    heading.before(header);
-    header.append(heading, bar);
-    sort();
-  });
+    explore.append(bar);
+    explore.ontoggle = () => {
+      if (explore.open) sort(false);
+      else list.append(...rows);
+    };
+  }
+  const clientSwitch = document.querySelector(".clients .segmented");
+  if (clientSwitch) {
+    const lists = [...document.querySelectorAll(".client-list")];
+    const controls = lists.map((list) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      const heading = list.querySelector("h3");
+      button.textContent = heading.textContent;
+      heading.hidden = true;
+      clientSwitch.append(button);
+      button.onclick = () =>
+        lists.forEach((other, i) => {
+          other.hidden = list !== other;
+          controls[i].setAttribute("aria-pressed", String(list === other));
+        });
+      return button;
+    });
+    controls[0]?.click();
+    if (!lists.length) clientSwitch.hidden = true;
+  }
+  if (typeof Intl.DisplayNames === "function") {
+    const names = new Intl.DisplayNames(["en"], { type: "region" });
+    for (const el of document.querySelectorAll("[data-country]")) {
+      const code = el.dataset.country;
+      if (!/^[A-Z]{2}$/.test(code)) continue;
+      const name = names.of(code);
+      if (name && name !== code) {
+        const small = document.createElement("small");
+        small.textContent = code;
+        el.replaceChildren(name, " ", small);
+      }
+    }
+  }
+  document
+    .querySelectorAll(".role-stats b")
+    .forEach((el) => el.classList.toggle("zero", ["0", "—"].includes(el.textContent)));
+  const sitesTable = document.querySelector(".sites-table");
+  if (sitesTable) {
+    const body = sitesTable.tBodies[0];
+    const rows = Array.from(body.rows);
+    for (const button of sitesTable.querySelectorAll("thead button")) {
+      button.onclick = () => {
+        const header = button.closest("th");
+        const ascending = header.getAttribute("aria-sort") === "descending";
+        sitesTable.querySelector("[aria-sort]").removeAttribute("aria-sort");
+        header.setAttribute("aria-sort", ascending ? "ascending" : "descending");
+        const count = (row) => row.cells[header.cellIndex].dataset.count;
+        body.append(...rows.slice().sort((a, b) => {
+          const x = count(a), y = count(b);
+          // Unavailable metrics sort last in both directions.
+          if (x == null || y == null) return Number(x == null) - Number(y == null);
+          return ascending ? x - y : y - x;
+        }));
+      };
+    }
+    body.addEventListener("click", (e) => {
+      if (e.target.closest("a") || window.getSelection()?.toString()) return;
+      const link = e.target.closest("tr")?.querySelector("a");
+      if (!link) return;
+      if (e.ctrlKey || e.metaKey) window.open(link.href, "_blank", "noopener");
+      else link.click();
+    });
+  }
+
   function densifySeries(rawPoints, hours) {
     if (!rawPoints.length) return [];
     const step = hours <= 168 ? 3600 : hours <= 720 ? 21600 : 86400;
@@ -520,75 +594,42 @@
     const canvases = document.querySelectorAll("canvas.sparkline");
     if (!canvases.length) return;
     const dpr = window.devicePixelRatio || 1;
-    const humanColor = getVar("--human") || "#e04f00";
-    const humanFill = getVar("--human-fill") || "rgba(224, 79, 0, 0.12)";
-    const reqColor = getVar("--bot") || "#64748b";
-    const reqFill = "rgba(100, 116, 139, 0.14)";
-    const aiColor = getVar("--ai") || "#2563eb";
-    const borderColor = getVar("--border") || "#c7cbd3";
-
+    const colors = { bot_hits: "#64748b", ai_crawler_hits: "#a78bfa", pageviews: "#4ade80" };
     canvases.forEach((cv) => {
       const rawPts = JSON.parse(cv.dataset.series || "[]");
       const pts = densifySeries(rawPts, cv.dataset.hours);
-      const isReq = cv.dataset.mode === "requests";
-      const primaryColor = isReq ? reqColor : humanColor;
-      const primaryFill = isReq ? reqFill : humanFill;
-      const w = cv.clientWidth || 148;
-      const h = cv.clientHeight || 92;
+      const w = cv.clientWidth, h = cv.clientHeight;
       cv.width = Math.round(w * dpr);
       cv.height = Math.round(h * dpr);
       const ctx = cv.getContext("2d");
       ctx.scale(dpr, dpr);
 
-      const pad = { top: 8, right: 4, bottom: 8, left: 4 };
-      const cw = w - pad.left - pad.right;
-      const ch = h - pad.top - pad.bottom;
-
-      // Subtle baseline
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pad.left, pad.top + ch + 0.5);
-      ctx.lineTo(pad.left + cw, pad.top + ch + 0.5);
-      ctx.stroke();
-
-      if (!pts.length) return;
-      // Keep a single hit below a tenth of the sparkline, with room over peaks.
-      const peak = Math.max(...pts.map((p) => Math.max(p.pageviews, p.ai_crawler_hits)));
-      const maxVal = Math.max(12, peak * 1.15);
-
-      const xPos = (i) =>
-        pts.length === 1 ? pad.left + cw / 2 : pad.left + (cw * i) / (pts.length - 1);
-
-      const draw = (key, stroke, fill) => {
-        if (!pts.some((pt) => pt[key] > 0)) return;
-        const coords = pts.map((pt, idx) => [xPos(idx), pad.top + ch - ((pt[key] || 0) / maxVal) * ch]);
+      const peak = Math.max(0, ...pts.map((p) => Math.max(p.pageviews, p.ai_crawler_hits, p.bot_hits)));
+      if (!peak) {
+        ctx.fillStyle = "#4b5563";
+        ctx.fillRect(w / 2 - 6, h / 2, 12, 1);
+        return;
+      }
+      const maxVal = Math.max(12, peak * 1.1);
+      for (const [name, stroke] of Object.entries(colors)) {
+        if (!pts.some((p) => p[name] > 0)) continue;
+        const coords = pts.map((p, i) => [
+          pts.length === 1 ? w / 2 : 2 + (w - 4) * i / (pts.length - 1),
+          h - 2 - (h - 4) * p[name] / maxVal,
+        ]);
         ctx.beginPath();
-        traceMonotoneSpline(ctx, coords);
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1.75;
-        ctx.lineJoin = "round";
-        ctx.stroke();
-
-        if (fill && pts.length > 1) {
-          ctx.lineTo(xPos(pts.length - 1), pad.top + ch);
-          ctx.lineTo(xPos(0), pad.top + ch);
-          ctx.closePath();
-          ctx.fillStyle = fill;
-          ctx.fill();
-        }
         if (pts.length === 1) {
-          const x = xPos(0);
-          const y = pad.top + ch - ((pts[0][key] || 0) / maxVal) * ch;
-          ctx.beginPath();
-          ctx.arc(x, y, 3, 0, Math.PI * 2);
+          ctx.arc(...coords[0], 1.8, 0, Math.PI * 2);
           ctx.fillStyle = stroke;
           ctx.fill();
+        } else {
+          traceMonotoneSpline(ctx, coords);
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1.4;
+          ctx.lineJoin = "round";
+          ctx.stroke();
         }
-      };
-
-      draw("pageviews", primaryColor, primaryFill);
-      draw("ai_crawler_hits", aiColor, null);
+      }
     });
   }
 
@@ -634,6 +675,82 @@
           : getVar("--human");
   const value = (v, m) =>
     v == null ? "—" : v.toLocaleString() + (m === "bounce" ? "%" : m === "duration" ? "s" : "");
+  // Keep one point per plotted interval so the scrubber reports exact buckets.
+  strip?.querySelectorAll("button[data-metric]").forEach((button) => {
+    if (button.disabled) return;
+    const m = button.dataset.metric;
+    const delta = button.querySelector(".delta");
+    const text = delta.textContent.trim();
+    delta.textContent = !text
+      ? "— No comparison"
+      : /^(—|[+-]?0(%|s| pp)?)$/.test(text)
+        ? "—"
+        : text + " vs prev";
+    const figure = button.querySelector(".kpi-val");
+    figure.classList.toggle("zero", /^0s?$/.test(figure.textContent));
+    const sample = current.map((b) => b[m] ?? 0);
+    // Trim only the empty edge of the preview. Keep the full timeline on the chart.
+    const lastPoint = sample.length > 2 && !sample.at(-1) && sample.some(Boolean) ? n - 2 : n - 1;
+    const peak = Math.max(1, ...sample);
+    const ns = "http://www.w3.org/2000/svg";
+    const spark = document.createElementNS(ns, "svg");
+    spark.setAttribute("viewBox", "0 0 78 28");
+    spark.setAttribute("aria-hidden", "true");
+    spark.classList.add("micro");
+    if (!sample.some(Boolean)) spark.classList.add("flat");
+    const curve = sample.map((v, i) => [
+      3 + (72 * i) / Math.max(1, sample.length - 1),
+      25 - (22 * v) / peak,
+    ]);
+    let path = "M" + curve[0];
+    for (let i = 1; i <= lastPoint; i++) {
+      const [x, y] = curve[i],
+        [left, prior] = curve[i - 1];
+      const mid = (x + left) / 2;
+      path += " C" + mid + " " + prior + " " + mid + " " + y + " " + x + " " + y;
+    }
+    for (const fill of [true, false]) {
+      const trace = document.createElementNS(ns, "path");
+      trace.setAttribute("d", fill ? path + " L" + curve[lastPoint][0] + " 26 L3 26 Z" : path);
+      spark.append(trace);
+    }
+    const cursor = document.createElementNS(ns, "line");
+    cursor.setAttribute("y2", "28");
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("r", "2.7");
+    spark.append(cursor, dot);
+    button.append(spark);
+    const total = figure.textContent, baseline = delta.textContent;
+    const hint = button.title;
+    const time = new Intl.DateTimeFormat(undefined, {
+      month: "short", day: "numeric",
+      ...(step < 86400 && { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    });
+    let active = -1;
+    spark.onpointerenter = spark.onpointermove = (e) => {
+      if (e.pointerType === "touch") return;
+      const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(spark.getScreenCTM().inverse());
+      const i = Math.round(Math.min(1, Math.max(0, (pos.x - 3) / 72)) * (curve.length - 1));
+      if (active === i) return;
+      active = i;
+      const [cx, cy] = curve[i];
+      cursor.setAttribute("x1", cx);
+      cursor.setAttribute("x2", cx);
+      dot.setAttribute("cx", cx);
+      dot.setAttribute("cy", cy);
+      spark.classList.add("scrubbing");
+      button.title = "";
+      figure.textContent = value(current[i][m], m);
+      delta.textContent = time.format((from + i * step) * 1000);
+    };
+    spark.onpointerleave = spark.onpointercancel = () => {
+      active = -1;
+      spark.classList.remove("scrubbing");
+      button.title = hint;
+      figure.textContent = total;
+      delta.textContent = baseline;
+    };
+  });
   function paint() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight;
@@ -643,21 +760,32 @@
     canvas.height = Math.round(h * dpr);
     const ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
-    const second = metric === "views" ? overlay.value : "";
+    const aiTimeline = reportTab === "ai";
+    const referralLine = aiTimeline && metric !== "referrals" && !!overlay.querySelector('option[value="referrals"]');
+    const priorLabel = "Previous " + labels[metric].replace(/^[A-Z](?![A-Z])/, (letter) => letter.toLowerCase());
+    const canOverlay = metric === "views";
+    const second = canOverlay ? overlay.value : "";
+    if (title && !title.hidden)
+      title.textContent = referralLine
+        ? labels[metric] + " & AI referrals"
+        : labels[metric] + (second && second !== "referrals" ? " + " + labels[second] : "") + " over time";
     buttons.forEach((b) => b.classList.toggle("alongside", b.dataset.metric === second));
     const hasPrev =
       previous &&
       (["ai", "requests", "assistants", "crawlers"].includes(metric) ? plot.server : plot.same) &&
       previous.some((b) => b[metric] != null);
     compare.parentNode.hidden = !hasPrev;
-    overlay.parentNode.hidden = metric !== "views" || overlay.options.length === 1;
+    overlay.parentNode.hidden = !canOverlay || overlay.options.length === 1;
     const showPrev = hasPrev && compare.checked;
     const typical =
       metric === "views" && band.some((b, i) => b && b[1] > b[0] && (band[i - 1] || band[i + 1]));
+    // AI referrals are already pageviews. Only independent requests add height.
+    const subset = second === "referrals";
+    const totals = current.map((b) => (b[metric] || 0) + (second && !subset ? b[second] || 0 : 0));
     const max = Math.max(
-      1,
-      ...current.map((b) => b[metric] || 0),
-      ...current.map((b) => b[second] || 0),
+      3,
+      ...totals,
+      ...(referralLine ? current.map((b) => b.referrals) : []),
       ...(showPrev ? previous.map((b) => b[metric] || 0) : []),
       ...(typical ? band.map((b) => b?.[1] || 0) : []),
     );
@@ -675,20 +803,16 @@
     const left = ctx.measureText(axis(tick * count)).width + 16,
       right = w - 12,
       base = h - 34;
-    x = (i) => (n === 1 ? (left + right) / 2 : left + ((right - left) * i) / (n - 1));
+    const slot = (right - left) / n;
+    x = (i) => left + (i + 0.5) * slot;
     indexAt = (e) =>
       Math.max(
         0,
-        Math.min(
-          n - 1,
-          Math.round(
-            ((e.clientX - canvas.getBoundingClientRect().left - left) * (n - 1)) / (right - left),
-          ),
-        ),
+        Math.min(n - 1, Math.floor((e.clientX - canvas.getBoundingClientRect().left - left) / slot)),
       );
     const y = (v) => base - ((base - 14) * v) / (tick * count);
-    const muted = getVar("--text-muted"),
-      grid = getVar("--border");
+    const muted = getVar("--muted"),
+      grid = getVar("--grid");
     ctx.fillStyle = muted;
     ctx.textAlign = "right";
     for (let i = 0; i <= count; i++) {
@@ -721,75 +845,178 @@
       ctx.textAlign = "center";
       ctx.fillText(label, Math.max(left + half, Math.min(right - half, x(i))), h - 9);
     }
+    const ghost = getVar("--text-muted"), slate = "#8494aa";
+    const series = [[current, metric, color(metric)]];
+    if (second) series.push([current, second, color(second)]);
+    if (referralLine) series.push([current, "referrals", color("referrals")]);
+    if (showPrev) series.push([previous, metric, ghost]);
+    const group = Math.min(slot * 0.78, 68);
+    const bar = group * 0.88;
+    if (anchor >= 0 && hover >= 0) {
+      ctx.fillStyle = grid;
+      ctx.fillRect(
+        x(Math.min(anchor, hover)) - slot / 2,
+        10,
+        (Math.abs(anchor - hover) + 1) * slot,
+        base - 10,
+      );
+    }
     if (typical) {
-      ctx.save();
-      ctx.fillStyle = getVar("--human-fill");
-      ctx.globalAlpha = 0.74;
-      // Interpolate only between consecutive measured slots. Leave gaps empty.
-      for (let i = 1; i < band.length; i++) {
-        const a = band[i - 1],
-          b = band[i];
-        if (!a || !b) continue;
+      // Interpolate both edges identically, stopping at gaps in the history.
+      ctx.fillStyle = "rgba(132,148,170,.20)";
+      for (let start = 0; start < n; start++) {
+        if (!band[start]) continue;
+        let last = start;
+        while (last + 1 < n && band[last + 1]) last++;
+        if (last === start) continue;
         ctx.beginPath();
-        ctx.moveTo(x(i - 1), y(a[0]));
-        ctx.lineTo(x(i), y(b[0]));
-        ctx.lineTo(x(i), y(b[1]));
-        ctx.lineTo(x(i - 1), y(a[1]));
-        ctx.closePath();
+        ctx.moveTo(x(start), y(band[start][1]));
+        for (const edge of [1, 0]) {
+          const direction = edge ? 1 : -1;
+          let i = edge ? start : last;
+          ctx.lineTo(x(i), y(band[i][edge]));
+          while (i !== (edge ? last : start)) {
+            const next = i + direction, mid = (x(i) + x(next)) / 2;
+            ctx.bezierCurveTo(mid, y(band[i][edge]), mid, y(band[next][edge]), x(next), y(band[next][edge]));
+            i = next;
+          }
+        }
         ctx.fill();
+        start = last;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (i === hover) {
+        ctx.fillStyle = grid;
+        ctx.globalAlpha = 0.4;
+        ctx.fillRect(x(i) - slot / 2, 10, slot, base - 10);
+        ctx.globalAlpha = 1;
+      }
+      const total = totals[i];
+      if (total <= 0) continue;
+      const top = y(total);
+      const split = second ? Math.min(current[i][second] || 0, total) : 0;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x(i) - bar / 2, top, bar, base - top, [2, 2, 0, 0]);
+      ctx.clip();
+      ctx.fillStyle = series[0][2];
+      ctx.fillRect(x(i) - bar / 2, top, bar, base - top);
+      if (split) {
+        ctx.fillStyle = series[1][2];
+        ctx.fillRect(x(i) - bar / 2, top, bar, y(total - split) - top);
       }
       ctx.restore();
     }
-    function line(data, m, stroke, dashed = false) {
-      ctx.strokeStyle = ctx.fillStyle = stroke;
-      ctx.lineWidth = dashed ? 1.6 : 2.3;
-      ctx.lineJoin = "round";
-      ctx.setLineDash(dashed ? [5, 5] : []);
-      ctx.beginPath();
-      data.forEach((b, i) => {
-        if (b[m] == null) return;
-        if (data[i - 1]?.[m] != null) ctx.lineTo(x(i), y(b[m]));
-        else ctx.moveTo(x(i), y(b[m]));
-        if (data[i - 1]?.[m] == null && data[i + 1]?.[m] == null)
-          ctx.fillRect(x(i) - 2, y(b[m]) - 2, 4, 4);
-      });
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (data[hover]?.[m] != null) {
-        ctx.beginPath();
-        ctx.arc(x(hover), y(data[hover][m]), 4, 0, 2 * Math.PI);
-        ctx.fill();
+    if (showPrev) {
+      // A contrasting keyline keeps caps visible on both the fill and the canvas.
+      for (let i = 0; i < n; i++) {
+        const prior = previous[i][metric];
+        if (!(prior > 0)) continue;
+        const top = Math.round(y(prior));
+        ctx.fillStyle = "rgba(8,12,18,.72)";
+        ctx.fillRect(x(i) - bar / 2, top - 2, bar, 4);
+        ctx.fillStyle = ghost;
+        ctx.fillRect(x(i) - bar / 2, top - 1, bar, 2);
       }
     }
-    if (showPrev) line(previous, metric, muted, true);
-    if (second) line(current, second, color(second));
-    line(current, metric, color(metric));
-    if (anchor >= 0 && hover >= 0) {
-      ctx.fillStyle = getVar("--ai-fill");
-      ctx.fillRect(x(anchor), 10, x(hover) - x(anchor), base - 10);
+    if (referralLine) {
+      // Referrals and bot requests use the same scale but are never added together.
+      ctx.save();
+      const blue = color("referrals");
+      const pointY = (i) => y(current[i].referrals);
+      if (current.some((b) => b.referrals > 0)) {
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) ctx.lineTo(x(i), pointY(i));
+        ctx.strokeStyle = "rgba(6,7,9,.48)";
+        ctx.lineWidth = 4;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.strokeStyle = blue;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.fillStyle = blue;
+        for (let i = 0; i < n; i++) {
+          if (!current[i].referrals) continue;
+          ctx.beginPath();
+          ctx.arc(x(i), pointY(i), 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (hover >= 0) {
+        ctx.beginPath();
+        ctx.moveTo(x(hover), 10);
+        ctx.lineTo(x(hover), base);
+        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = ghost;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(x(hover), pointY(hover), 4, 0, Math.PI * 2);
+        ctx.fillStyle = ctx.shadowColor = blue;
+        ctx.shadowBlur = 6;
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
     }
     if (hover >= 0) {
-      ctx.fillStyle = muted;
-      ctx.fillRect(x(hover), 12, 1, base - 12);
       const t = from + hover * step;
-      const lines = [
-        stamp(t) + " – " + stamp(Math.min(t + step, end)),
-        labels[metric] + "  " + value(current[hover][metric], metric),
-      ];
-      if (showPrev)
-        lines.push(
-          "Previous · " +
-            stamp(t - Math.max(86400, end - from)) +
-            "  " +
-            value(previous[hover][metric], metric),
-        );
-      if (typical && band[hover]) lines.push("Typical  " + band[hover].join(" – "));
-      if (second) lines.push(labels[second] + "  " + value(current[hover][second], second));
-      tooltip.textContent = lines.join("\n");
-      const tw = tooltip.offsetWidth;
-      tooltip.style.left =
-        Math.max(0, Math.min(w - tw, x(hover) + tw + 14 > w ? x(hover) - tw - 12 : x(hover) + 12)) +
-        "px";
+      const heading = document.createElement("strong");
+      heading.textContent = stamp(t);
+      const card = document.createElement("section");
+      tooltip.replaceChildren(heading, card);
+      function entry(name, amount, tone) {
+        const row = document.createElement("div");
+        if (tone) row.style.setProperty("--tone", tone);
+        else row.className = "total";
+        const number = document.createElement("b");
+        number.textContent = amount;
+        row.append(name, number);
+        card.append(row);
+      }
+      const point = current[hover];
+      if (second) {
+        const extra = subset ? Math.min(point[second] ?? 0, totals[hover]) : point[second];
+        const parts = [
+          [subset ? "Other pageviews" : labels[metric], subset ? totals[hover] - extra : point[metric], metric],
+          [labels[second], extra, second],
+        ];
+        for (const [name, amount, id] of parts.sort((a, b) => b[1] - a[1])) {
+          if (amount || !totals[hover]) entry(name, value(amount, id), color(id));
+        }
+      } else entry(labels[metric], value(point[metric], metric), color(metric));
+      if (referralLine) entry(labels.referrals, value(point.referrals, "referrals"), color("referrals"));
+      if (typical && band[hover]) entry("Typical", band[hover].join(" – "), slate);
+      if (showPrev) {
+        entry(second || referralLine ? priorLabel : "Previous", value(previous[hover][metric], metric), ghost);
+        const date = document.createElement("small");
+        date.textContent = stamp(t - Math.max(86400, end - from));
+        card.append(date);
+      }
+      if (second) entry("Total", value(totals[hover], metric));
+      const tw = tooltip.offsetWidth,
+        th = tooltip.offsetHeight;
+      // Prefer the side with more room. Lift the tooltip just clear of any
+      // columns beneath it, and keep it inside the plot at narrow widths.
+      const tx = Math.max(
+        0,
+        Math.min(w - tw, x(hover) + tw + 14 > w ? x(hover) - tw - 12 : x(hover) + 12),
+      );
+      let ty = base - th;
+      for (let i = 0; i < n; i++) {
+        if (x(i) + group / 2 < tx || x(i) - group / 2 > tx + tw) continue;
+        if (totals[i] > 0) ty = Math.min(ty, y(totals[i]) - th - 6);
+        for (const [data, m] of series) {
+          if (data[i][m] > 0) ty = Math.min(ty, y(data[i][m]) - th - 6);
+        }
+      }
+      tooltip.style.top = Math.max(0, ty) + "px";
+      tooltip.style.left = tx + "px";
     }
     tooltip.classList.toggle("visible", hover >= 0);
     key.replaceChildren();
@@ -800,10 +1027,11 @@
       span.style.setProperty("--tone", tone);
       key.append(span);
     }
-    legend(labels[metric], color(metric));
+    legend(subset ? "Other pageviews" : labels[metric], color(metric));
+    if (referralLine) legend(labels.referrals, color("referrals"), "line");
     if (second) legend(labels[second], color(second));
-    if (showPrev) legend("Previous " + labels[metric].toLowerCase(), muted, "prior");
-    if (typical) legend("Typical · same weekday", getVar("--human-fill"), "typical");
+    if (showPrev) legend(priorLabel, ghost, "prior");
+    if (typical) legend("Typical · same weekday", slate, "typical");
     const note = document.createElement("small");
     note.textContent =
       step / 3600 +
@@ -817,22 +1045,26 @@
       "Typical shows the middle half of up to eight earlier weeks at matching UTC hours, with at least four active samples. Shift + arrows selects an interval. Enter opens it.";
     key.append(note);
   }
+  const logSeries = document.getElementById("log-series");
+  if (logSeries) logSeries.onchange = () => select(logSeries.value);
   function select(m) {
     metric = m;
+    if (reportTab === "ai") aiMetric = m;
+    else overviewMetric = m;
+    if (logSeries) logSeries.value = m;
     hover = anchor = -1;
     buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.metric === metric)));
     document.querySelectorAll("[data-breakdown]").forEach((link) => {
       link.hidden = link.dataset.breakdown !== (["assistants", "crawlers"].includes(m) ? "ai" : m);
     });
     title.textContent = labels[m] + " over time";
-    if (m === "requests" && document.querySelector(".log-only"))
-      document.querySelector(".log-only").scrollLeft = 0;
     paint();
   }
   buttons.forEach(
     (b) =>
       (b.onclick = () => {
-        select(b.dataset.metric);
+        const reset = reportTab === "ai" && b.dataset.metric === metric && b.closest(".role-stats");
+        select(reset ? defaultAi : b.dataset.metric);
         if (!b.closest(".metric")) canvas.scrollIntoView({ block: "center" });
       }),
   );
@@ -892,5 +1124,14 @@
   };
   renderMainChart = paint;
   new ResizeObserver(paint).observe(canvas);
-  select(metric);
+  let overviewMetric = metric;
+  const defaultAi = document.querySelector('.metric [data-metric="ai"]:disabled') ? "referrals" : "ai";
+  let aiMetric = defaultAi;
+  onReportTab = () => {
+    pointer = -1;
+    if (logSeries) logSeries.hidden = reportTab === "ai";
+    select(reportTab === "ai" ? aiMetric : overviewMetric);
+  };
+  if (tabs.length) onReportTab();
+  else select(metric);
 })();

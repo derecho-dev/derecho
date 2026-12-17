@@ -63,6 +63,91 @@ macro_rules! filters {
         ":verified_only":$f.verified_only,$($key:$value,)*}
     }
 }
+/// Counts for the recent feed, independent of the active tab and page.
+/// Keep these predicates aligned with recent_in_window, including custom events.
+#[derive(Default)]
+pub struct FeedCounts {
+    pub visits: i64,
+    pub requests: i64,
+    pub all: i64,
+}
+
+pub fn feed_counts(
+    db: &Connection,
+    ov: &OverviewStats,
+    filter: &ReportFilter,
+) -> rusqlite::Result<FeedCounts> {
+    let mut f = filter.clone();
+    f.verified_only = false;
+    db.query_row(
+        &format!(
+            "SELECT
+        COUNT(*) FILTER (WHERE traffic_kind='human' AND source IN ('hybrid','js')),
+        COUNT(*) FILTER (WHERE source IN ('server','pixel')), COUNT(*)
+        FROM raw_events WHERE site_id=:site_id AND ts BETWEEN :from_ts AND :to_ts {RAW_FILTER_SQL}"
+        ),
+        filters!(ov.site_id, ov.from_ts, ov.to_ts, f),
+        |r| {
+            Ok(FeedCounts {
+                visits: r.get(0)?,
+                requests: r.get(1)?,
+                all: r.get(2)?,
+            })
+        },
+    )
+}
+
+/// View-based dimensions for the OSS report. Session attributes and pageview
+/// attributes need separate denominators, especially on multi-page visits.
+#[derive(Default)]
+pub struct ViewBreakdown {
+    pub countries: Vec<ClientStat>,
+    pub browsers: Vec<ClientStat>,
+    pub systems: Vec<ClientStat>,
+    pub devices: Vec<ClientStat>,
+    pub direct: i64,
+}
+
+pub fn view_breakdown(
+    db: &Connection,
+    ov: &OverviewStats,
+    f: &ReportFilter,
+) -> rusqlite::Result<ViewBreakdown> {
+    let dimension = |column: &str| -> rusqlite::Result<Vec<ClientStat>> {
+        let mut stmt = db.prepare(&format!(
+            "SELECT {column}, COUNT(*) AS n FROM raw_events
+            WHERE site_id=:site_id AND ts BETWEEN :from_ts AND :to_ts
+            AND traffic_kind='human' AND event_name IS NULL AND {column} != ''
+            {RAW_HUMAN_STATUS_SQL} {RAW_FILTER_SQL}
+            GROUP BY {column} ORDER BY n DESC, {column} LIMIT 20"
+        ))?;
+        stmt.query_map(filters!(ov.site_id, ov.from_ts, ov.to_ts, f), |r| {
+            Ok(ClientStat {
+                name: r.get(0)?,
+                hits: r.get(1)?,
+            })
+        })?
+        .collect()
+    };
+    let direct = db.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM sessions
+        WHERE site_id=:site_id AND started_ts BETWEEN :from_ts AND :to_ts
+        AND COALESCE(referrer_host,'')='' AND COALESCE(ai_referral,'')=''
+        AND COALESCE(utm_source,'')='' AND COALESCE(utm_campaign,'')='' {SESSION_FILTER_SQL}"
+        ),
+        filters!(ov.site_id, ov.from_ts, ov.to_ts, f),
+        |r| r.get(0),
+    )?;
+    Ok(ViewBreakdown {
+        countries: dimension("country")?,
+        browsers: dimension("browser")?,
+        systems: dimension("os")?,
+        devices: dimension("device")?,
+        direct,
+    })
+}
+
 /// Aggregate distinct visitors and session metrics in their final buckets.
 /// Neither hourly distinct counts nor percentages can be added.
 pub fn buckets(
@@ -387,6 +472,51 @@ mod tests {
         assert!(!retained(&db, "test", 3600, 10799).unwrap());
         assert!(!has_history(&db, "test", 3599).unwrap());
     }
+    #[test]
+    fn feed_totals_match_each_tab_and_dimensions_only_include_views() {
+        let db = db();
+        let ov = OverviewStats {
+            site_id: "test".into(),
+            from_ts: 1,
+            to_ts: 60,
+            ..Default::default()
+        };
+        for (kind, source, path, event) in [
+            ("human", "hybrid", "/", None),
+            ("human", "js", "/", None),
+            ("human", "js", "/", Some("signup")),
+            ("human", "server", "/", None),
+            ("bot", "js", "/", None),
+            ("ai_crawler", "server", "/", None),
+            ("human", "js", "/other", None),
+        ] {
+            db.execute("INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,event_name,browser,country)
+                VALUES('test',10,zeroblob(16),?1,200,?2,?3,?4,'Safari','US')",params![path,kind,source,event]).unwrap();
+        }
+        let f = ReportFilter {
+            page: Some("/".into()),
+            verified_only: true,
+            ..Default::default()
+        };
+        let c = feed_counts(&db, &ov, &f).unwrap();
+        assert_eq!((c.visits, c.requests, c.all), (3, 2, 6));
+        for (tab, count) in [
+            (Some("visits"), c.visits),
+            (Some("requests"), c.requests),
+            (None, c.all),
+        ] {
+            assert_eq!(
+                recent_in_window(&db, "test", tab, 10, 0, 1..=60, &f)
+                    .unwrap()
+                    .len() as i64,
+                count
+            );
+        }
+        let dimensions = view_breakdown(&db, &ov, &f).unwrap();
+        assert_eq!(dimensions.browsers[0].hits, 2);
+        assert_eq!(dimensions.countries[0].hits, 2);
+    }
+
     #[test]
     fn request_evidence_tracks_scope_and_visitors_are_distinct_per_final_bucket() {
         let db = db();

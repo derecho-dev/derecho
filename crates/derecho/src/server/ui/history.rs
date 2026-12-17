@@ -69,6 +69,8 @@ impl Period {
 #[derive(Default)]
 pub(super) struct History {
     pub chart: String,
+    pub feed: trends::FeedCounts,
+    pub dimensions: trends::ViewBreakdown,
     pub established: bool,
     pub pages: Vec<Movement>,
     pub refs: Vec<Movement>,
@@ -113,11 +115,19 @@ impl History {
             .find(|g| g.name == name)
             .map(|g| g.conversions)
     }
+    pub fn duration_available(&self, report: &SiteReport) -> bool {
+        self.raw && measurable_duration(report)
+    }
+
     pub fn session_delta(&self, r: &SiteReport, bounce: bool) -> String {
         let Some(p) = &self.previous else {
             return String::new();
         };
-        if !self.prior_raw || !self.same_sources || p.sessions.visits < 5 || r.sessions.visits < 5 {
+        if !self.prior_raw || !self.same_sources || p.sessions.visits < 10 || r.sessions.visits < 10
+        {
+            return String::new();
+        }
+        if !bounce && (!measurable_duration(p) || !measurable_duration(r)) {
             return String::new();
         }
         if bounce {
@@ -132,6 +142,11 @@ impl History {
             )
         }
     }
+}
+
+fn measurable_duration(report: &SiteReport) -> bool {
+    let s = &report.sessions;
+    s.visits >= 10 && (s.visits > s.bounces || s.avg_duration_secs > 0)
 }
 
 pub(super) fn history(
@@ -193,7 +208,16 @@ pub(super) fn history(
                 });
             }
         }
-        prev_points = Some(trends::buckets(db, &p, &pf, step, prior_raw)?);
+        let mut points = trends::buckets(db, &p, &pf, step, prior_raw)?;
+        if !measurable_duration(&p) {
+            for bucket in &mut points {
+                if p.sessions.visits < 10 {
+                    bucket.bounce = None;
+                }
+                bucket.duration = None;
+            }
+        }
+        prev_points = Some(points);
         previous = Some(p);
     }
     let current = trends::buckets(db, r, f, step, raw)?;
@@ -206,6 +230,12 @@ pub(super) fn history(
         "same":same_sources,"server":previous.as_ref().is_some_and(|p|p.readership.has_server) && r.readership.has_server}).to_string();
     let comparable = compare && same_sources && (prior_raw || f.is_empty());
     Ok(History {
+        feed: trends::feed_counts(db, ov, f)?,
+        dimensions: if raw {
+            trends::view_breakdown(db, ov, f)?
+        } else {
+            trends::ViewBreakdown::default()
+        },
         chart,
         established: trends::has_history(db, site, Utc::now().timestamp())?,
         raw,

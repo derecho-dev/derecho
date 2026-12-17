@@ -1,0 +1,46 @@
+{% let unit = self.view_unit() %}
+<div class="grid-2" id="dimensions">
+  <section class="block instrument">
+    <div class="panel-head"><h2>Locations</h2><details class="explore"><summary>Explore</summary></details></div>
+    <div class="meters">
+      {% if history.raw %}
+      {% for row in history.dimensions.countries %}
+      <div class="meter"><a href="{{ self.url_filter("country",row.name) }}" data-country="{{ row.name }}">{{ row.name }}</a>
+        {% call amount(row.hits, report.overview.pageviews, unit) %}
+      </div>
+      {% endfor %}
+      {% else %}
+      {% for row in report.geo %}
+      <div class="meter"><a href="{{ self.url_filter("country",row.country) }}" data-country="{{ row.country }}">{{ row.country }}</a>
+        <span>{{ self.num(row.hits) }} {% if is_log_only && active_filters.is_empty() %}req{% else %}visits{% endif %}</span>
+      </div>
+      {% endfor %}
+      {% endif %}
+    </div>
+    {% if (history.raw && history.dimensions.countries.is_empty()) || (!history.raw && report.geo.is_empty()) %}<p class="empty">No locations recorded.</p>{% endif %}
+    <div class="expanded places">
+      {% for row in report.geo_locations %}
+      <a href="{{ self.url_location(row.country,row.city) }}">{{ row.format_label() }} · {{ row.hits }} {% if is_log_only && active_filters.is_empty() %}req{% else %}visits{% endif %}</a>
+      {% endfor %}
+      {% if report.geo_locations.is_empty() %}No city details recorded.{% endif %}
+    </div>
+  </section>
+  <section class="block instrument clients">
+    <div class="panel-head"><h2>Clients</h2><div class="segmented" aria-label="Client dimension" role="group"></div></div>
+    {% if history.raw %}
+      {% if !history.dimensions.browsers.is_empty() %}{% call clients(history.dimensions.browsers.iter(), "browser", "Browsers", unit) %}{% endif %}
+      {% if !history.dimensions.systems.is_empty() %}{% call clients(history.dimensions.systems.iter(), "os", "OS", unit) %}{% endif %}
+      {% if !history.dimensions.devices.is_empty() %}{% call clients(history.dimensions.devices.iter(), "device", "Devices", unit) %}{% endif %}
+      {% if history.dimensions.browsers.is_empty() && history.dimensions.systems.is_empty() && history.dimensions.devices.is_empty() %}<p class="empty">No client data recorded.</p>{% endif %}
+    {% else %}
+      {% if report.browsers.is_empty() && report.operating_systems.is_empty() && report.devices.is_empty() %}
+      <p class="empty">No client data recorded.</p>
+      {% else if !is_log_only || !active_filters.is_empty() %}
+      <small>Client details for the retained period</small>
+      {% endif %}
+      {% if !report.browsers.is_empty() %}{% call clients(report.browsers.iter(), "browser", "Browsers", "visits") %}{% endif %}
+      {% if !report.operating_systems.is_empty() %}{% call clients(report.operating_systems, "os", "OS", "visits") %}{% endif %}
+      {% if !report.devices.is_empty() %}{% call clients(report.devices.iter(), "device", "Devices", "visits") %}{% endif %}
+    {% endif %}
+  </section>
+</div>

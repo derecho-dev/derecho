@@ -1,0 +1,46 @@
+{% let unit = self.view_unit() %}
+<div class="grid-2" id="people">
+  <section class="block instrument">
+    <div class="panel-head"><h2>{% if is_log_only %}Top requested paths{% else %}Top pages{% endif %}</h2>
+      <details class="explore"><summary>Explore</summary></details>
+    </div>
+    <div class="meters">
+    {% for row in history.pages %}
+      <div class="meter{% if row.current == 0 %} prior-only{% endif %}" data-value="{{ row.current }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>
+        <a class="mono" href="{{ self.url_filter("page", row.label) }}" title="{{ row.label }}">{{ row.label }}</a>
+        {% call amount(row.current, report.overview.pageviews, unit) %}
+        <span class="expanded">{{ row.hybrid }} hybrid · {{ row.browser }} browser only · {{ row.logs }} logs only</span>
+      </div>
+    {% endfor %}
+    </div>
+    {% if !self.has_pages() %}<p class="empty">No pages recorded this period.</p>{% endif %}
+    <a class="expanded" href="/sites/{{ site_id }}/{% if is_log_only %}requests{% else %}pageviews{% endif %}?hours={{ hours }}{{ period.suffix() }}">Sitewide breakdown ›</a>
+  </section>
+
+  <section class="block instrument">
+    <div class="panel-head"><h2>Top referrers</h2><details class="explore"><summary>Explore</summary></details></div>
+    {% if !self.has_referrers() %}
+    <div class="empty no-refs">No external referrers
+      {% if history.raw && history.dimensions.direct > 0 %}
+      <small>{{ self.num(history.dimensions.direct) }} direct visit{% if history.dimensions.direct != 1 %}s{% endif %} ({{ self.share(history.dimensions.direct, report.sessions.visits) }})</small>
+      {% else %}<small>No recorded source in this period</small>{% endif %}
+    </div>
+    {% endif %}
+    <div class="meters">
+    {% for row in history.refs %}
+      <div class="meter{% if row.current == 0 %} prior-only{% endif %}{% if !row.detail.is_empty() %} from-ai{% endif %}" data-value="{{ row.current }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>
+        <a href="{{ self.url_filter("ref", row.label) }}">{{ row.label }} {% if !row.detail.is_empty() %}<small class="referral-tag">{{ row.detail }}</small>{% endif %}</a>
+        {% if is_log_only && active_filters.is_empty() %}
+        {% call amount(row.current, report.overview.pageviews, "req") %}
+        {% else %}
+        {% call amount(row.current, report.sessions.visits, "visits") %}
+        {% endif %}
+      </div>
+    {% endfor %}
+    </div>
+    <div class="expanded">
+      {% if history.raw %}<a href="{{ self.url_filter("ref", "(direct)") }}">Filter missing referrers ›</a>{% endif %}
+      <a href="/sites/{{ site_id }}/ai-referrals?hours={{ hours }}{{ period.suffix() }}">AI referral sources ›</a>
+    </div>
+  </section>
+</div>

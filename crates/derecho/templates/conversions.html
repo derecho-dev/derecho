@@ -1,0 +1,39 @@
+{% let unit = self.view_unit() %}
+{% if !report.goals.is_empty() || !history.campaigns.is_empty() %}
+<div class="grid-2 outcomes">
+{% if !report.goals.is_empty() %}
+<section class="block instrument">
+  <div class="panel-head"><h2>Goals</h2><details class="explore"><summary>Explore</summary></details></div>
+  <div class="meters">
+  {% for g in report.goals %}
+    <div class="meter" data-value="{{ g.conversions }}" {% if let Some(old) = history.goal(g.name) %}data-old="{{ old }}"{% endif %}>
+      <span>{{ g.name }}</span>
+      <span class="amount"><b>{{ self.num(g.conversions) }}</b> conversions <span class="track" aria-hidden="true" style="--value:{{ g.conversion_rate_pct }};--total:100"></span><small>{{ g.format_rate() }}</small></span>
+      <small class="expanded">{{ g.unique_visitors }} visitors · {% if g.kind == "event" %}event: {% endif %}{{ g.target }}</small>
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% if !history.campaigns.is_empty() %}
+<section class="block instrument">
+  <div class="panel-head"><h2 title="Share of page requests, including unmatched logs on unfiltered reports">Campaigns</h2><details class="explore"><summary>Explore</summary></details></div>
+  <div class="meters">
+  {% for row in history.campaigns %}
+    <div class="meter" data-value="{{ row.current }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>
+      <span>{{ row.label }}</span>
+      {# Campaign rollups include log-only requests, even on hybrid sites. #}
+      {% if active_filters.is_empty() %}
+      {% let requests = report.overview.hybrid_views + report.overview.js_only_views + report.overview.server_only_views %}
+      {% call amount(row.current, requests, "req") %}
+      {% else %}
+      {% call amount(row.current, report.overview.pageviews, unit) %}
+      {% endif %}
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+</div>
+{% endif %}

@@ -11,9 +11,10 @@ use derecho_core::auth::{
 };
 use derecho_core::client::extract_client_ip;
 use derecho_core::storage::query::{
-    AgentStatus, FunnelConfig, RecentEvent, ReportFilter, SiteReport, browser_data_in_hours,
-    fleet_at, query_ai_crawlers_slice, query_ai_referrals_slice, query_calendar_report,
-    query_calendar_report_with_funnels, query_requests_slice, recent_in_window, trends,
+    AgentStatus, FunnelConfig, FunnelStat, RecentEvent, ReportFilter, SiteReport,
+    browser_data_in_hours, fleet_at, query_ai_crawlers_slice, query_ai_referrals_slice,
+    query_calendar_report, query_calendar_report_with_funnels, query_requests_slice,
+    recent_in_window, trends,
 };
 use history::{History, Period, history};
 use rust_embed::Embed;
@@ -26,7 +27,7 @@ use std::net::{IpAddr, SocketAddr};
 pub struct Assets;
 
 #[derive(Debug, Clone)]
-struct SiteCardView {
+struct SiteRow {
     site_id: String,
     primary_domain: String,
     has_browser_data: bool,
@@ -43,14 +44,11 @@ struct SiteCardView {
     automated_requests: i64,
     req_delta: Option<String>,
     live_visitors: i64,
-    capture_badge_label: String,
-    capture_badge_class: String,
+    mode: String,
     capture_tooltip: String,
-    agent_summary: String,
+    status: String,
     agent_last_seen: Option<i64>,
-    agent_state: String,
-    health_note: Option<String>,
-    health_level: String,
+    agent_state: &'static str,
     timeseries_json: String,
 }
 
@@ -79,6 +77,7 @@ struct HealthCheckItem {
 #[derive(Template)]
 #[template(path = "overview.html")]
 struct OverviewTemplate {
+    fleet: bool,
     period: Period,
     attention: bool,
     sites: Vec<String>,
@@ -100,7 +99,7 @@ struct OverviewTemplate {
     total_unverified: i64,
     total_automated: i64,
     req_delta: Option<String>,
-    cards: Vec<SiteCardView>,
+    cards: Vec<SiteRow>,
     agents: Vec<FleetAgentView>,
     checks: Vec<HealthCheckItem>,
     overall_status_class: String,
@@ -124,7 +123,29 @@ fn fmt_num(n: i64) -> String {
     out
 }
 
+impl SiteRow {
+    fn show_slug(&self) -> bool {
+        !self.primary_domain.is_empty()
+            && self.primary_domain.split('.').next() != Some(self.site_id.as_str())
+    }
+}
+
 impl OverviewTemplate {
+    fn site_delta<'a>(&self, delta: &'a Option<String>) -> Option<(&'a str, &'static str)> {
+        let text = delta.as_deref()?;
+        let pct = text.strip_suffix('%');
+        let value = pct.unwrap_or(text).parse::<i64>().ok()?;
+        if value == 0 {
+            return None;
+        }
+        let tone = match (pct, value) {
+            (Some(_), 10..) => "gain",
+            (Some(_), ..=-10) => "loss",
+            _ => "",
+        };
+        Some((text, tone))
+    }
+
     fn enc(value: &str) -> String {
         url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
     }
@@ -134,11 +155,14 @@ impl OverviewTemplate {
     }
 
     fn url_self(&self) -> String {
-        format!("/?hours={}", self.hours)
+        format!("/?hours={}{}", self.hours, self.period.suffix())
     }
 
     fn url_hours(&self, hours: i64) -> String {
-        format!("/?hours={hours}")
+        format!(
+            "/?hours={hours}{}",
+            if self.fleet { "&view=fleet" } else { "" }
+        )
     }
 
     fn url_site(&self, site_id: &str) -> String {
@@ -154,6 +178,7 @@ impl OverviewTemplate {
 #[derive(Template)]
 #[template(path = "dashboard.html")]
 struct DashboardTemplate {
+    attention: bool,
     period: Period,
     history: History,
     site_id: String,
@@ -179,8 +204,6 @@ struct DashboardTemplate {
 
     report: SiteReport,
     recent_events: Vec<RecentEvent>,
-    max_pageviews: i64,
-    max_refs: i64,
     now: i64,
 }
 
@@ -249,6 +272,67 @@ fn contact_summary(agents: &[AgentStatus], now: i64) -> Option<(Contact, i64)> {
 }
 
 impl DashboardTemplate {
+    fn view_unit(&self) -> &'static str {
+        if self.is_log_only { "req" } else { "views" }
+    }
+    fn has_pages(&self) -> bool {
+        self.history.pages.iter().any(|row| row.current > 0)
+    }
+    fn has_providers(&self) -> bool {
+        self.history
+            .providers
+            .iter()
+            .any(|row| row.assistants + row.crawlers + row.referrals > 0)
+    }
+    fn has_referrers(&self) -> bool {
+        self.history.refs.iter().any(|row| row.current > 0)
+    }
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+    fn share(&self, value: &i64, total: &i64) -> String {
+        if *total <= 0 {
+            return String::new();
+        }
+        let pct = 100.0 * *value as f64 / *total as f64;
+        if *value > 0 && pct < 1.0 {
+            "<1%".into()
+        } else if *value < *total && pct > 99.0 {
+            ">99%".into()
+        } else {
+            format!("{pct:.0}%")
+        }
+    }
+    fn feed_total(&self) -> i64 {
+        let feed = &self.history.feed;
+        match self.activity_filter.as_str() {
+            "requests" => feed.requests,
+            "visits" => feed.visits,
+            _ => feed.all,
+        }
+    }
+    fn proof_summary(&self) -> String {
+        let rows = self.verification();
+        let total = rows.iter().map(|r| r.2).sum();
+        if total == 0 {
+            return "No AI claims".into();
+        }
+        let (_, label, count) = rows.into_iter().max_by_key(|r| r.2).unwrap();
+        format!(
+            "{} {} · {} req",
+            self.share(&count, &total),
+            label,
+            fmt_num(total)
+        )
+    }
+
+    fn grouped_funnels(&self) -> (Vec<&FunnelStat>, Vec<&FunnelStat>) {
+        self.report
+            .funnels
+            .iter()
+            .partition(|f| f.steps.first().is_some_and(|step| step.visitors > 0))
+    }
+
     fn contact_summary(&self) -> Option<(Contact, i64)> {
         contact_summary(&self.report.agents, self.now)
     }
@@ -269,17 +353,6 @@ impl DashboardTemplate {
             ("declared", "declared", r.declared),
             ("excluded", "impersonations excluded", r.impersonated),
         ]
-    }
-
-    fn referral_share(&self) -> String {
-        let views = self.report.overview.pageviews;
-        if views < 20 {
-            return format!("{} of {views}", self.report.overview.ai_referral_views);
-        }
-        format!(
-            "{:.1}%",
-            100.0 * self.report.overview.ai_referral_views as f64 / views as f64
-        )
     }
 
     fn enc(value: &str) -> String {
@@ -378,6 +451,7 @@ impl DashboardTemplate {
 
 #[derive(Debug, Deserialize)]
 pub struct DashboardQuery {
+    pub view: Option<String>,
     pub end: Option<i64>,
     pub live: Option<bool>,
     pub site: Option<String>,
@@ -395,7 +469,8 @@ pub struct DashboardQuery {
     pub token: Option<String>,
 }
 
-const RECENT_PAGE_SIZE: usize = 10;
+const RECENT_PAGE_SIZE: usize = 20;
+const SLICE_PAGE_SIZE: usize = 10;
 
 fn format_delta(current: i64, previous: i64) -> Option<String> {
     if current == 0 && previous == 0 {
@@ -887,11 +962,44 @@ fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+// Read only collector state for the nav dot, without running the fleet's traffic queries.
+fn fleet_attention(state: &AppState, conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    let agents = derecho_core::storage::query::query_agents(conn)?;
+    let now = Utc::now().timestamp();
+    if !agents.is_empty() && derecho_core::botip::dynamic_bot_ip_stats().0 == 0 {
+        return Ok(true);
+    }
+    if agents.iter().any(|a| match Contact::of(a, now) {
+        Contact::Edge => false,
+        Contact::Reporting => {
+            derecho_core::delivery::notice(a.health.as_ref(), a.health_received_ts, now).0
+        }
+        _ => true,
+    }) {
+        return Ok(true);
+    }
+    if state
+        .config
+        .server
+        .expected_agents
+        .iter()
+        .any(|id| !agents.iter().any(|a| &a.agent_id == id))
+    {
+        return Ok(true);
+    }
+    Ok(state.script_probes.read().is_ok_and(|probes| {
+        probes
+            .iter()
+            .any(|(site, p)| p.installed && !p.matched_site && state.catalog.has_site(site))
+    }))
+}
+
 async fn render_overview(
     state: AppState,
     headers: HeaderMap,
     period: Period,
     explicit: bool,
+    fleet: bool,
     query_token: Option<String>,
 ) -> Response {
     let catalog_sites = state.catalog.sites();
@@ -922,12 +1030,32 @@ async fn render_overview(
             }
         }
         let period = initial;
-        let (cards, agents) = fleet_at(&conn, &q_sites, period.start(), period.end - 1, to_ts)?;
+        let (mut cards, agents) = fleet_at(&conn, &q_sites, period.start(), period.end - 1, to_ts)?;
         let mut comparable = HashSet::new();
         let mut visitors = HashSet::new();
         let mut servers = HashSet::new();
-        for c in &cards {
+        for c in &mut cards {
             let site = &c.site_id;
+            // Shape only the local overview copy. Log-only series put unmatched
+            // requests in pageviews, while verified series omit them entirely.
+            if !c.overview.has_browser_data() {
+                for point in &mut c.timeseries {
+                    point.bot_hits += std::mem::take(&mut point.pageviews);
+                }
+            } else if c.overview.server_only_views > 0 {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT hour_ts, SUM(server_only_views) FROM stats_hourly
+                     WHERE site_id=?1 AND hour_ts BETWEEN ?2 AND ?3 GROUP BY hour_ts",
+                )?;
+                let mut hours =
+                    stmt.query(rusqlite::params![site, period.start(), period.end - 1])?;
+                while let Some(hour) = hours.next()? {
+                    let ts: i64 = hour.get(0)?;
+                    if let Ok(i) = c.timeseries.binary_search_by_key(&ts, |p| p.hour_ts) {
+                        c.timeseries[i].bot_hits += hour.get::<_, i64>(1)?;
+                    }
+                }
+            }
             if period.live || !trends::has_history(&conn, site, period.previous_start())? {
                 continue;
             }
@@ -1071,7 +1199,7 @@ async fn render_overview(
     let mut quiet_sites: Vec<String> = Vec::new();
     let mut err_5xx_sites: Vec<String> = Vec::new();
 
-    let mut cards: Vec<SiteCardView> = Vec::with_capacity(raw_cards.len());
+    let mut cards: Vec<SiteRow> = Vec::with_capacity(raw_cards.len());
     for c in raw_cards {
         let has_browser_data = c.overview.has_browser_data();
         let probe = probe_snapshot.get(&c.site_id);
@@ -1105,18 +1233,16 @@ async fn render_overview(
             quiet_sites.push(c.site_id.clone());
         }
 
-        let (label, class) = match (c.recent_sources.browser, c.recent_sources.server) {
-            (true, true) => ("Hybrid", "cap-hybrid"),
-            (true, false) => ("Browser", "cap-js"),
-            (false, _) if probe_installed => ("d.js ready", "cap-hybrid"),
+        let label = match (c.recent_sources.browser, c.recent_sources.server) {
+            (true, true) => "Hybrid",
+            (true, false) => "Browser",
+            (false, _) if probe_installed => "d.js ready",
             (false, true) => {
                 log_only_sites.push(c.site_id.clone());
-                ("Logs only", "cap-server")
+                "Logs only"
             }
-            (false, false) => ("No data", "cap-quiet"),
+            (false, false) => "No data",
         };
-        let capture_badge_label = label.to_string();
-        let capture_badge_class = class.to_string();
         let verified_pv = c.overview.hybrid_views + c.overview.js_only_views;
         let match_rate = if verified_pv > 0 {
             format!(
@@ -1136,49 +1262,19 @@ async fn render_overview(
             c.overview.hybrid_views, c.overview.js_only_views, c.overview.server_only_views
         );
 
-        // Agent summary for this site
-        let (agent_summary, agent_last_seen, agent_state) = if let Some(first) = c.agents.first() {
-            let age = (to_ts - first.last_seen_ts).max(0);
-            let st = if derecho_core::wire::is_edge_agent(&first.agent_id, &first.version) {
-                "ok"
-            } else if age > OFFLINE_SECS {
-                "err"
-            } else if age > STALE_SECS {
-                "warn"
-            } else {
-                "ok"
-            };
-            let label = if c.agents.len() > 1 {
-                format!("{} +{}", first.agent_id, c.agents.len() - 1)
-            } else {
-                first.agent_id.clone()
-            };
-            (label, Some(first.last_seen_ts), st.to_string())
-        } else if c.overview.js_only_views > 0 {
-            ("Browser beacon".to_string(), None, "js".to_string())
-        } else {
-            ("No agent".to_string(), None, "muted".to_string())
+        let (status, agent_last_seen, agent_state) = match contact_summary(&c.agents, to_ts) {
+            Some((Contact::Offline, ts)) => ("Offline", Some(ts), "offline"),
+            Some((Contact::Stale, ts)) => ("Overdue", Some(ts), "offline"),
+            Some((Contact::Queued, ts)) => ("Queued", Some(ts), "queued"),
+            Some((Contact::Edge, ts)) => (label, Some(ts), "unknown"),
+            Some((Contact::Reporting, ts)) => (label, Some(ts), "healthy"),
+            None => (label, None, "unknown"),
         };
-
-        // Site-level health note (priority: offline agent > 5xx errors > stale agent)
         let has_5xx_spike =
             derecho_core::storage::query::is_5xx_spike(c.errors_5xx_24h, c.total_hits_24h);
         if has_5xx_spike {
             err_5xx_sites.push(format!("{} ({} 5xx)", c.site_id, c.errors_5xx_24h));
         }
-
-        let (health_level, health_note) = if agent_state == "err" {
-            ("err".to_string(), Some("Agent offline".to_string()))
-        } else if has_5xx_spike {
-            (
-                "warn".to_string(),
-                Some(format!("{} 5xx (24h)", c.errors_5xx_24h)),
-            )
-        } else if agent_state == "warn" {
-            ("warn".to_string(), Some("Agent stale".to_string()))
-        } else {
-            ("ok".to_string(), None)
-        };
 
         let timeseries_json = serde_json::to_string(&c.timeseries).unwrap_or_else(|_| "[]".into());
 
@@ -1195,7 +1291,7 @@ async fn render_overview(
         };
         let visitor_change = delta(c.overview.unique_visitors, c.previous.unique_visitors)
             .filter(|_| visitors.contains(&c.site_id));
-        cards.push(SiteCardView {
+        cards.push(SiteRow {
             primary_domain: domain_map.get(&c.site_id).cloned().unwrap_or_default(),
             has_browser_data,
             pv_delta: delta(c.overview.pageviews, c.previous.pageviews),
@@ -1212,14 +1308,11 @@ async fn render_overview(
             unverified_requests: c.overview.server_only_views,
             automated_requests: c.overview.bot_hits,
             live_visitors: c.live_visitors,
-            capture_badge_label,
-            capture_badge_class,
+            mode: label.to_owned(),
+            status: status.to_owned(),
             capture_tooltip,
-            agent_summary,
             agent_last_seen,
             agent_state,
-            health_note,
-            health_level,
             timeseries_json,
         });
     }
@@ -1445,6 +1538,7 @@ async fn render_overview(
         }
     };
     let tmpl = OverviewTemplate {
+        fleet,
         period,
         attention,
         sites,
@@ -1508,6 +1602,7 @@ pub async fn handle_dashboard(
             headers,
             period,
             q.end.is_some() || q.live.is_some(),
+            q.view.as_deref() == Some("fleet"),
             q.token,
         )
         .await;
@@ -1581,6 +1676,7 @@ pub async fn handle_dashboard(
         })
         .unwrap_or_default();
     let store = state.store.clone();
+    let nav_state = state.clone();
     let q_site = site_id.clone();
     let q_explicit_activity = explicit_activity.clone();
     let q_filter = filter.clone();
@@ -1628,6 +1724,7 @@ pub async fn handle_dashboard(
         let has_next = recent.len() > RECENT_PAGE_SIZE;
         recent.truncate(RECENT_PAGE_SIZE);
         Ok::<_, derecho_core::storage::StorageError>((
+            fleet_attention(&nav_state, &conn)?,
             period,
             history,
             report,
@@ -1639,14 +1736,22 @@ pub async fn handle_dashboard(
     })
     .await;
 
-    let (period, history, report, recent_events, recent_has_next, is_log_only, activity_filter) =
-        match fetched {
-            Ok(Ok(tuple)) => tuple,
-            Ok(Err(e)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-            }
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        };
+    let (
+        attention,
+        period,
+        history,
+        report,
+        recent_events,
+        recent_has_next,
+        is_log_only,
+        activity_filter,
+    ) = match fetched {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
 
     let server_requests = report.overview.server_requests();
     let unverified_requests = report.overview.server_only_views;
@@ -1679,21 +1784,6 @@ pub async fn handle_dashboard(
             .is_some_and(|p| p.readership.has_server);
     let ai_crawl_delta = ai_crawl_delta.filter(|_| server_pair);
     let req_delta = req_delta.filter(|_| server_pair);
-    let max_pageviews = history
-        .pages
-        .iter()
-        .map(|p| p.current)
-        .max()
-        .unwrap_or_default()
-        .max(1);
-    let max_refs = history
-        .refs
-        .iter()
-        .map(|p| p.current)
-        .max()
-        .unwrap_or_default()
-        .max(1);
-
     let has_auth = state.has_dashboard_auth();
 
     let is_zero_data = !history.established
@@ -1707,6 +1797,7 @@ pub async fn handle_dashboard(
         format!("<script defer src=\"/_d.js\" data-site=\"{site_id}\"></script>");
 
     let tmpl = DashboardTemplate {
+        attention,
         period,
         history,
 
@@ -1732,8 +1823,6 @@ pub async fn handle_dashboard(
         tracking_snippet,
         report,
         recent_events,
-        max_pageviews,
-        max_refs,
         now: Utc::now().timestamp(),
     };
 
@@ -1810,6 +1899,7 @@ struct SettingsGoalView {
 
 #[derive(Debug, Clone)]
 struct SettingsSiteView {
+    primary_domain: String,
     site_id: String,
     source: String,
     is_db: bool,
@@ -1823,7 +1913,6 @@ struct SettingsSiteView {
 #[derive(Template)]
 #[template(path = "settings.html")]
 struct SettingsTemplate {
-    sites: Vec<String>,
     selected_site: Option<String>,
     has_auth: bool,
     auth_summary: String,
@@ -1878,7 +1967,10 @@ pub async fn handle_settings(
     let hub_origin = infer_origin(&headers);
 
     let catalog_sites = state.catalog.sites();
-    let sites: Vec<String> = catalog_sites.iter().map(|s| s.id.clone()).collect();
+    let selected_site = q
+        .site
+        .filter(|id| catalog_sites.iter().any(|site| site.id == *id))
+        .or_else(|| catalog_sites.first().map(|site| site.id.clone()));
     let has_auth = state.has_dashboard_auth();
     let mode_label = match state.config.mode {
         derecho_core::config::Mode::Standalone => "standalone",
@@ -1997,6 +2089,7 @@ pub async fn handle_settings(
             );
             let is_db = site.source == derecho_core::catalog::ConfigSource::Db;
             SettingsSiteView {
+                primary_domain: site.domains.first().cloned().unwrap_or_default(),
                 site_id: site.id.clone(),
                 source: if is_db { "db" } else { "toml" }.to_string(),
                 is_db,
@@ -2026,8 +2119,7 @@ pub async fn handle_settings(
     };
 
     let tmpl = SettingsTemplate {
-        sites,
-        selected_site: q.site,
+        selected_site,
         has_auth,
         auth_summary,
         password_toml_owned,
@@ -2107,6 +2199,7 @@ struct SliceTable {
 #[derive(Template)]
 #[template(path = "slice.html")]
 struct SliceTemplate {
+    attention: bool,
     chart: String,
     metric: String,
     period: Period,
@@ -2211,6 +2304,7 @@ pub async fn handle_slice(
 
     let store = state.store.clone();
     let q_site = site_id.clone();
+    let nav_state = state.clone();
     let q_slug = slice_slug.clone();
     let fetched = tokio::task::spawn_blocking(move || {
         let conn = store.read_conn()?;
@@ -2257,20 +2351,21 @@ pub async fn handle_slice(
             "requests" => Some("requests_non_ai"),
             _ => None,
         };
-        let offset = (recent_page - 1) * RECENT_PAGE_SIZE;
+        let offset = (recent_page - 1) * SLICE_PAGE_SIZE;
         let mut recent = recent_in_window(
             &conn,
             &q_site,
             kind_param,
-            RECENT_PAGE_SIZE + 1,
+            SLICE_PAGE_SIZE + 1,
             offset,
             from_ts..=to_ts,
             &filter,
         )?;
-        let has_next = recent.len() > RECENT_PAGE_SIZE;
-        recent.truncate(RECENT_PAGE_SIZE);
+        let has_next = recent.len() > SLICE_PAGE_SIZE;
+        recent.truncate(SLICE_PAGE_SIZE);
 
         Ok::<_, derecho_core::storage::StorageError>((
+            fleet_attention(&nav_state, &conn)?,
             period,
             history,
             report,
@@ -2285,6 +2380,7 @@ pub async fn handle_slice(
     .await;
 
     let (
+        attention,
         period,
         history,
         report,
@@ -3047,6 +3143,7 @@ pub async fn handle_slice(
     }
     .to_owned();
     let tmpl = SliceTemplate {
+        attention,
         chart: history.chart,
         metric,
         period,

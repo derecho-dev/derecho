@@ -289,7 +289,7 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
     assert!(html.contains("GPTBot"));
     assert!(html.contains("e2e-web-01"));
 
-    // Verify cross-property overview at / renders site cards, sparklines, and Fleet health.
+    // Verify cross-property overview at / renders site rows, sparklines, and Fleet health.
     let overview = client
         .get(format!("{base_url}/?hours=24"))
         .header(AUTHORIZATION, "Bearer secret-admin-token")
@@ -299,11 +299,29 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
     assert_eq!(overview.status(), 200);
     let ov_html = overview.text().await.unwrap();
     assert!(ov_html.contains("derecho: All sites"));
-    assert!(ov_html.contains("site-card"));
+    assert!(ov_html.contains(r#"<table class="sites-table""#));
+    assert!(ov_html.contains(r#"aria-sort="descending"><button type="button">Pageviews"#));
+    assert!(ov_html.contains(r#"href="/?site=default"#));
     assert!(ov_html.contains("canvas class=\"sparkline\""));
-    assert!(ov_html.contains("Fleet health"));
-    assert!(ov_html.contains("e2e-web-01"));
-    assert!(ov_html.contains("Last delivery"));
+    assert!(ov_html.contains("view=fleet"));
+    assert!(!ov_html.contains("Last delivery"));
+    let fleet = client
+        .get(format!("{base_url}/?view=fleet"))
+        .header(AUTHORIZATION, "Bearer secret-admin-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(fleet.contains("Fleet health"));
+    assert!(fleet.contains("e2e-web-01"));
+    assert!(fleet.contains("Last delivery"));
+    assert!(fleet.contains("Check d.js"));
+    assert!(fleet.contains("Diagnostics"));
+    assert!(!fleet.contains("sites-table"));
 
     // 8. Verify v0.2 recent-hits, multi-site summary, and built-in MCP JSON-RPC endpoint.
     let recent: Vec<derecho_core::storage::query::RecentEvent> = client
@@ -495,8 +513,6 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
             .last_delivery_ts
             .is_none()
     );
-    assert!(ov_html.contains("e2e-web-01"));
-    assert!(ov_html.contains("Last delivery"));
 
     // Verify local on-box agent HTTP listener (first-party /_d.js + /_d) spools & ships to hub.
     let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

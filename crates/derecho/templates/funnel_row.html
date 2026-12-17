@@ -1,0 +1,44 @@
+{% if let Some(first) = f.steps.first() %}
+{% if let Some(last) = f.steps.last() %}
+<section class="flow" id="flow-{{ loop.index }}" aria-labelledby="flow-title-{{ loop.index }}" {% if !loop.first %}hidden{% endif %}>
+  <header>
+    <div>
+      <h3 id="flow-title-{{ loop.index }}">{{ f.name }}</h3>
+      <span><b>{{ self.num(first.visitors) }}</b> started → <b>{{ self.num(last.visitors) }}</b> finished</span>
+    </div>
+    {% if first.visitors > 0 %}
+    <strong title="Finished as a share of starts">{{ self.share(last.visitors, first.visitors) }}</strong>
+    {% else %}<span>No starts</span>{% endif %}
+  </header>
+  <ol>
+    {% for step in f.steps %}
+    <li>
+      {% if !loop.first %}
+        {% let prior_step = f.steps[loop.index0 - 1] %}
+        {% let lost = prior_step.visitors - step.visitors %}
+        <div class="flow-link">
+          {% if prior_step.visitors > 0 %}
+          <span>{{ self.share(step.visitors, prior_step.visitors) }} continued{% if lost > 0 %} · <b>−{{ self.num(lost) }}</b> dropped{% endif %}</span>
+          {% endif %}
+        </div>
+      {% endif %}
+      <div class="flow-step">
+        <span class="step-label">
+          <span class="step-index">{{ loop.index }}</span>
+          <span>{{ step.label }}<code title="{{ step.target }}">{% if step.kind == "event" %}event: {% endif %}{{ step.target }}</code></span>
+        </span>
+        <div class="step-track" aria-hidden="true">
+          {% if step.visitors > 0 %}
+          <div style="width:{{ step.conversion_rate_pct }}%"></div>
+          {% endif %}
+        </div>
+        <span class="step-count"><b>{{ self.num(step.visitors) }}</b>
+          {% if loop.first %}entry{% else if first.visitors > 0 %}{{ self.share(step.visitors, first.visitors) }} of start{% endif %}
+        </span>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+{% endif %}

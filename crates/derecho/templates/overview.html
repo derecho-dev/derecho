@@ -1,9 +1,21 @@
+{% macro metric(available, count, change) %}
+<td {% if available %}data-count="{{ count }}"{% endif %}>
+  {% if available %}
+  <span {% if count == 0 %}class="zero"{% endif %}>{{ self.num(count) }}</span>
+  {% if count > 0 %}
+    {% if let Some((d, tone)) = self.site_delta(change) %}
+      <small class="{{ tone }}">{{ d }}</small>
+    {% endif %}
+  {% endif %}
+  {% else %}<span class="unavailable">—</span>{% endif %}
+</td>
+{% endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>derecho: All sites</title>
+  <title>derecho: {% if fleet %}Fleet{% else %}All sites{% endif %}</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png" />
@@ -33,7 +45,10 @@
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </div>
-      <a href="{{ self.url_self() }}" class="nav-link active">Sites</a>
+      <nav class="fleet-nav" aria-label="Dashboard">
+        <a href="{{ self.url_self() }}" class="nav-link{% if !fleet %} active{% endif %}" {% if !fleet %}aria-current="page"{% endif %}>Sites</a>
+        <a href="{{ self.url_self() }}&amp;view=fleet" class="nav-link{% if fleet %} active{% endif %}" {% if fleet %}aria-current="page"{% endif %}>Fleet{% if attention %}<span class="fleet-dot" title="Collection needs attention"><span class="sr-only"> · Collection needs attention</span></span>{% endif %}</a>
+      </nav>
       {% if total_live > 0 %}
       <span class="live-pill" title="Active browser visitors across all sites in the last 5 minutes">
         <span class="status-dot" aria-hidden="true"></span>{{ total_live }} online
@@ -71,8 +86,9 @@
   <main id="main-content" class="wrap analytics">
     {% let show_comparison = pv_delta.is_some() || uv_delta.is_some() || ai_crawl_delta.is_some() || ai_ref_delta.is_some() || req_delta.is_some() %}
     {% include "period.html" %}
+    {% if !fleet %}
     <h1 class="sr-only">Sites</h1>
-    {% if attention %}<a class="collection-alert" href="#collection">Collection needs attention · Check diagnostics ↓</a>{% endif %}
+    {% if attention %}<a class="collection-alert" href="{{ self.url_self() }}&amp;view=fleet">Collection needs attention · Check diagnostics →</a>{% endif %}
     <section class="stage stage-compact" aria-label="Fleet summary">
       <div class="kpi-strip kpi-strip-flush">
         <div class="kpi">
@@ -120,80 +136,47 @@
         <p class="empty">No sites configured yet.</p>
       </section>
       {% else %}
-      <div class="site-grid">
-        {% for card in cards %}
-        <a class="site-card site-card-{{ card.health_level }}" href="{{ self.url_site(card.site_id) }}">
-          <div class="site-card-info">
-            <div class="site-card-top">
-              <div class="site-card-title">
-                <span class="site-name">{% if card.primary_domain.is_empty() %}{{ card.site_id }}{% else %}{{ card.primary_domain }}{% endif %}</span>
-                {% if !card.primary_domain.is_empty() %}
-                <span class="site-domain mono">{{ card.site_id }}</span>
-                {% endif %}
-              </div>
-              <div class="site-card-badges">
-                {% if card.live_visitors > 0 %}
-                <span class="live-pill live-pill-sm" title="Active browser visitors in the last 5 minutes">
-                  <span class="status-dot" aria-hidden="true"></span>{{ card.live_visitors }}
-                </span>
-                {% endif %}
-                {% if let Some(note) = card.health_note %}
-                <span class="health-chip health-{{ card.health_level }}">{{ note }}</span>
-                {% endif %}
-              </div>
-            </div>
-
-            <div class="site-card-metrics">
-              <div class="sc-metric">
-                {% if card.has_browser_data %}
-                <div class="sc-val human">{{ self.num(card.pageviews) }}</div>
-                <div class="sc-label">Pageviews<span class="delta">{{ card.pv_delta.as_deref().unwrap_or("—") }}</span></div>
-                {% else %}
-                <div class="sc-val muted">&mdash;</div>
-                <div class="sc-label">Pageviews<span class="delta">—</span></div>
-                {% endif %}
-              </div>
-              <div class="sc-metric">
-                {% if card.has_browser_data %}
-                <div class="sc-val">{{ self.num(card.unique_visitors) }}</div>
-                {% else %}
-                <div class="sc-val muted">&mdash;</div>
-                {% endif %}
-                <div class="sc-label">Visitors<span class="delta">{% if card.has_browser_data %}{{ card.visitor_change.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
-              </div>
-              <div class="sc-metric" title="{{ self.num(card.ai_referrals) }} AI referrals, {{ self.num(card.ai_crawlers) }} AI requests">
-                <div class="sc-val {% if card.ai_crawlers > 0 && card.has_server %}ai{% else %}muted{% endif %}">{% if card.has_server %}{{ self.num(card.ai_crawlers) }}{% else %}—{% endif %}</div>
-                <div class="sc-label">AI requests<span class="delta">{% if card.has_server %}{{ card.ai_change.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
-              </div>
-              <div class="sc-metric" title="{{ self.num(card.unverified_requests) }} unverified, {{ self.num(card.automated_requests) }} automated">
-                <div class="sc-val muted">{% if card.has_server %}{{ self.num(card.server_requests) }}{% else %}—{% endif %}</div>
-                <div class="sc-label">Other requests<span class="delta">{% if card.has_server %}{{ card.req_delta.as_deref().unwrap_or("—") }}{% else %}—{% endif %}</span></div>
-              </div>
-            </div>
-
-            <div class="site-card-foot">
-              <span class="cap-badge {{ card.capture_badge_class }}" title="{{ card.capture_tooltip }}">{{ card.capture_badge_label }}</span>
-              <span class="agent-meta">
-                <span class="health-dot dot-{{ card.agent_state }}" aria-hidden="true"></span>{{ card.agent_summary }}{% if let Some(ts) = card.agent_last_seen %} · <span data-ts="{{ ts }}">{{ ts }}</span>{% endif %}
-              </span>
-            </div>
-          </div>
-
-          <div class="site-card-spark">
-            <canvas class="sparkline" data-hours="{{ hours }}" data-mode="{% if card.has_browser_data %}visits{% else %}requests{% endif %}" data-series="{{ card.timeseries_json }}" aria-hidden="true"></canvas>
-          </div>
-        </a>
-        {% endfor %}
+      <div class="sites-scroll" tabindex="0" role="region" aria-label="Site metrics">
+        <table class="sites-table" aria-label="Sites">
+          <thead><tr>
+            <th scope="col">Site</th>
+            <th scope="col" aria-sort="descending"><button type="button">Pageviews</button></th>
+            <th scope="col"><button type="button">Visitors</button></th>
+            <th scope="col"><button type="button">AI requests</button></th>
+            <th scope="col"><button type="button" title="Unverified and automated requests">Other</button></th>
+            <th scope="col">{% if hours <= 24 || hours % 24 != 0 %}{{ hours }}h{% else %}{{ hours / 24 }}d{% endif %}</th>
+            <th scope="col">Status</th>
+          </tr></thead>
+          <tbody>
+          {% for card in cards %}
+          <tr {% if card.pageviews == 0 && card.ai_crawlers == 0 && card.server_requests == 0 %}class="quiet-site"{% endif %}>
+            <th scope="row">
+              <a href="{{ self.url_site(card.site_id) }}" title="{{ card.primary_domain }} · {{ card.live_visitors }} online · {{ card.ai_referrals }} AI referrals">
+                {% if card.primary_domain.is_empty() %}{{ card.site_id }}{% else %}{{ card.primary_domain }}{% endif %}</a>
+              {% if card.show_slug() %}<small>{{ card.site_id }}</small>{% endif %}
+            </th>
+            {% call metric(card.has_browser_data, card.pageviews, card.pv_delta) %}
+            {% call metric(card.has_browser_data, card.unique_visitors, card.visitor_change) %}
+            {% call metric(card.has_server, card.ai_crawlers, card.ai_change) %}
+            {% call metric(card.has_server, card.server_requests, card.req_delta) %}
+            <td><canvas class="sparkline" data-hours="{{ hours }}" data-series="{{ card.timeseries_json }}" aria-hidden="true"></canvas></td>
+            <td title="{{ card.mode }} · {{ card.capture_tooltip }} · {{ card.unverified_requests }} unverified · {{ card.automated_requests }} automated">
+              <span class="site-status {{ card.agent_state }}">{{ card.status }}{% if let Some(ts) = card.agent_last_seen %} · <span data-ts="{{ ts }}">{{ ts }}</span>{% endif %}</span>
+            </td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
       </div>
       {% endif %}
     </section>
 
-    <details id="collection" class="block health-panel" {% if attention %}open{% endif %}>
-      <summary>Collection health · {{ overall_status_label }}</summary>
+    {% else %}
+    <section class="block health-panel" aria-label="Fleet health">
       <div class="block-head">
         <div class="health-title-group">
-          <span class="section-num">02</span>
-          <h2>Fleet health</h2>
+
+          <h1 class="panel-title">Fleet health</h1>
           <span class="health-pill health-{{ overall_status_class }}">
             <span class="health-dot dot-{{ overall_status_class }}" aria-hidden="true"></span>{{ overall_status_label }}
           </span>
@@ -225,7 +208,7 @@
               <tbody>
                 {% for a in agents %}
                 <tr>
-                  <td class="mono">
+                  <td class="mono agent-name">
                     <span class="health-dot dot-{{ a.status_class }}" title="{{ a.status }}" aria-hidden="true"></span>{{ a.agent_id }}
                   </td>
                   <td class="muted mono">{{ a.sites_csv }}</td>
@@ -261,7 +244,8 @@
           </ul>
         </div>
       </div>
-    </details>
+    </section>
+    {% endif %}
   </main>
 
   <footer class="app-footer">
