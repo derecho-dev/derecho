@@ -249,8 +249,13 @@ pub(super) fn history(
     } else {
         Default::default()
     };
-    let chart=serde_json::json!({"from":from,"end":period.end,"step":step,"current":current,"previous":prev_points,"bands":bands,
-        "same":same_sources,"server":previous.as_ref().is_some_and(|p|p.readership.has_server) && r.readership.has_server}).to_string();
+    let chart = serde_json::json!({
+        "from": from, "end": period.end, "step": step,
+        "current": current, "previous": prev_points, "bands": bands,
+        "annotations": r.annotations,
+        "same": same_sources,
+        "server": previous.as_ref().is_some_and(|p| p.readership.has_server) && r.readership.has_server
+    }).to_string();
     let comparable = compare && same_sources && (prior_raw || f.is_empty());
     Ok(History {
         feed: trends::feed_counts(db, ov, f)?,

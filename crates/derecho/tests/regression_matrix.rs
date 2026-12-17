@@ -1355,6 +1355,75 @@ mod mcp_site_tools {
     }
 
     #[tokio::test]
+    async fn annotations_flow_from_mcp_to_reports_and_chart_without_traffic() {
+        let (m, _store, task, _dir) = hub().await;
+        let base =
+            m.0.try_clone()
+                .unwrap()
+                .build()
+                .unwrap()
+                .url()
+                .origin()
+                .ascii_serialization();
+        let get = |path: &str| {
+            reqwest::Client::new()
+                .get(format!("{base}{path}"))
+                .bearer_auth("mcp-test")
+        };
+        let end = chrono::Utc::now().timestamp() / 3600 * 3600;
+        let create = |ts, label: &str| {
+            m.call(
+                "annotate_site",
+                json!({
+                    "site":"default","ts":ts,"label":label,"note":"<script>test()</script>"
+                }),
+            )
+        };
+        create(end - 86401, "OutsideBefore").await;
+        create(end - 86400, "FirstBucket").await;
+        let entry = create(end - 1, "LastBucket").await;
+        create(end, "OutsideAfter").await;
+        let url = format!("/?site=default&hours=24&end={end}");
+        let html = get(&url).send().await.unwrap().text().await.unwrap();
+        let plot = html
+            .split_once("data-plot=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(plot.contains("FirstBucket") && plot.contains("LastBucket"));
+        assert!(!plot.contains("Outside"));
+        assert!(plot.contains("test()") && !html.contains("<script>test()"));
+
+        let args = json!({"site":"default","hours":24});
+        let report = m.call("get_report", args.clone()).await;
+        let api: Value = get("/api/v1/stats/report?site=default&hours=24")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(api["annotations"], report["annotations"]);
+        assert!(
+            report["annotations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == entry["id"])
+        );
+        m.call(
+            "delete_annotation",
+            json!({"site":"default","id":entry["id"]}),
+        )
+        .await;
+        let html = get(&url).send().await.unwrap().text().await.unwrap();
+        assert!(html.contains("FirstBucket") && !html.contains("LastBucket"));
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn annotations_are_site_scoped_and_time_bounded() {
         let (m, _store, task, _dir) = hub().await;
         m.call(

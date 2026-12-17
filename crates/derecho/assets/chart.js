@@ -665,6 +665,43 @@
   const mutedSegments = new Set();
   let legendState;
   const key = document.getElementById("plot-key");
+  // Site events follow the same half-open buckets as the bars, even when a
+  // bucket has no traffic. Do not merge their timestamps or affect totals.
+  const markers = new Map();
+  for (const event of plot.annotations || []) {
+    if (event.ts < from || event.ts >= end) continue;
+    const i = Math.floor((event.ts - from) / step);
+    if (!markers.has(i)) markers.set(i, []);
+    markers.get(i).push(event);
+  }
+  if (markers.size) {
+    const details = document.createElement("details");
+    details.className = "plot-annotations";
+    const summary = document.createElement("summary");
+    const events = [...markers.values()].flat();
+    summary.textContent = events.length === 1 ? "1 annotation" : events.length + " annotations";
+    const list = document.createElement("ol");
+    for (const event of events) {
+      const item = document.createElement("li");
+      const time = document.createElement("time");
+      const date = new Date(event.ts * 1000);
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleString();
+      const body = document.createElement("span");
+      const kind = document.createElement("small");
+      kind.textContent = event.kind;
+      body.append(kind, event.label);
+      if (event.note) {
+        const note = document.createElement("p");
+        note.textContent = event.note;
+        body.append(note);
+      }
+      item.append(time, body);
+      list.append(item);
+    }
+    details.append(summary, list);
+    key.after(details);
+  }
   const title = document.getElementById("plot-title");
   const buttons = document.querySelectorAll("button[data-metric]");
   let metric = canvas.dataset.metricStart;
@@ -989,6 +1026,28 @@
       }
       ctx.restore();
     }
+    if (markers.size) {
+      ctx.save();
+      ctx.fillStyle = ctx.strokeStyle = getVar("--annotation");
+      ctx.setLineDash([3, 4]);
+      for (const i of markers.keys()) {
+        const cx = x(i);
+        ctx.globalAlpha = hover === i ? 0.9 : 0.45;
+        ctx.beginPath();
+        ctx.moveTo(cx, 14);
+        ctx.lineTo(cx, base);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        const radius = hover === i ? 6 : Math.min(5, Math.max(2, slot * 0.45));
+        ctx.beginPath();
+        ctx.moveTo(cx, 7 - radius);
+        ctx.lineTo(cx + radius, 7);
+        ctx.lineTo(cx, 7 + radius);
+        ctx.lineTo(cx - radius, 7);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
     if (!visible.length) {
       ctx.textAlign = "center";
       ctx.fillStyle = getVar("--text-muted");
@@ -1020,6 +1079,19 @@
         card.append(date);
       }
       if (typical && band[hover]) entry("Typical", band[hover].join(" – "), slate);
+      const events = markers.get(hover);
+      if (events) {
+        const first = events[0];
+        const caption = document.createElement("p");
+        caption.className = "annotation-caption";
+        const meta = document.createElement("small");
+        meta.textContent = first.kind + " · " + stamp(first.ts) +
+          (events.length > 1 ? " · +" + (events.length - 1) + " more" : "");
+        const label = document.createElement("span");
+        label.textContent = first.label;
+        caption.append(meta, label);
+        card.append(caption);
+      }
       const tw = tooltip.offsetWidth,
         th = tooltip.offsetHeight;
       // Prefer the side with more room. Lift the tooltip just clear of any

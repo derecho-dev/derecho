@@ -1637,7 +1637,7 @@ fn report_in_hours(
                 .then(|| query_evidence(conn, site_id, cur_from, to_ts))
                 .transpose()?,
             changes: vec![],
-            annotations: vec![],
+            annotations: query_annotations(conn, site_id, cur_from, to_ts)?,
             funnels: vec![],
             agents: query_agents_for_site(conn, site_id)?,
         };
@@ -2060,7 +2060,7 @@ fn report_in_hours(
             .then(|| query_evidence(conn, site_id, cur_from, to_ts))
             .transpose()?,
         changes: vec![],
-        annotations: vec![],
+        annotations: query_annotations(conn, site_id, cur_from, to_ts)?,
         funnels: vec![],
         agents: query_agents_for_site(conn, site_id)?,
     };
@@ -2619,7 +2619,6 @@ fn automatic_report(
     if !filter.has_drilldown() {
         report.changes = compute_change_findings(conn, &report)?;
     }
-    report.annotations = query_annotations(conn, site_id, report_from, to_ts)?;
     let db_funnels = query_site_funnels_config(conn, site_id)?;
     let funnel_configs = merge_funnel_configs(extra_funnels, db_funnels);
     if !funnel_configs.is_empty() {

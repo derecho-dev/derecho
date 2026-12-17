@@ -33,7 +33,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/style.css" />
+  <link rel="stylesheet" href="/assets/style.css?annotations=1" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to content</a>
@@ -112,7 +112,7 @@
       <a data-tab="conversions" href="#conversions">Conversions</a>
       <a data-tab="activity" href="#activity">Activity</a>
     </nav>
-    {% if !is_zero_data %}
+    {% if !is_zero_data || !report.annotations.is_empty() %}
     {% if !history.raw && !active_filters.is_empty() %}<p class="muted">Filtered results cover retained events only. Earlier hours may be missing.</p>{% endif %}
     <section class="stage" id="overview" data-panel="overview ai">
       <div data-panel="overview" class="kpi-strip report-metrics{% if is_log_only %} log-only{% endif %}">
@@ -203,7 +203,7 @@
     </section>
     {% endif %}
     {% if is_zero_data %}
-    <section class="onboarding-card" data-panel="overview" id="overview" aria-label="Site setup">
+    <section class="onboarding-card" data-panel="overview" {% if report.annotations.is_empty() %}id="overview" {% endif %}aria-label="Site setup">
       <h2>No activity in the selected period</h2>
       <p>The browser script measures pageviews and goals. Connect logs or edge middleware to see AI requests.</p>
       <div class="onboarding-snippet">
@@ -392,6 +392,6 @@
     <a class="wordmark" href="/?hours={{ hours }}{{ period.suffix() }}">derecho<span class="wordmark-slash">/</span></a> · v{{ self.version() }} · <a href="/?hours={{ hours }}{{ period.suffix() }}">Sites</a> · <a href="/settings?site={{ site_id }}#site-{{ site_id }}">Site settings</a>
   </footer>
 
-  <script src="/assets/chart.js"></script>
+  <script src="/assets/chart.js?annotations=1"></script>
 </body>
 </html>

@@ -1757,6 +1757,7 @@ body:has(.overview-section) { background:light-dark(var(--bg),#0a0c0e); }
 /* Analytics surfaces */
 :root {
   --referral: #0066ad;
+  --annotation: #926008;
   --active-bg: #232830;
   --active-border: #374151;
   --muted: #626e80;
@@ -1765,6 +1766,7 @@ body:has(.overview-section) { background:light-dark(var(--bg),#0a0c0e); }
 }
 :root[data-theme="dark"] {
   --referral: #38bdf8;
+  --annotation: #fbbf24;
   --muted: #6b7280;
   --grid: rgba(255,255,255,.06);
   --previous: rgba(255,255,255,.24);
@@ -1772,6 +1774,7 @@ body:has(.overview-section) { background:light-dark(var(--bg),#0a0c0e); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --referral: #38bdf8;
+  --annotation: #fbbf24;
   --muted: #6b7280;
   --grid: rgba(255,255,255,.06);
   --previous: rgba(255,255,255,.24);
@@ -2137,6 +2140,48 @@ body:has(.overview-section) { background:light-dark(var(--bg),#0a0c0e); }
 #plot-key small {
   margin-left: auto;
   font-size: 12px;
+}
+.plot-annotations { margin-top: 12px; font-size: 13px; }
+.plot-annotations summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.plot-annotations summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-inline: 2px;
+  background: var(--annotation);
+  transform: rotate(45deg);
+}
+.plot-annotations ol { list-style: none; margin: 8px 0 0; padding: 0; }
+.plot-annotations li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--grid);
+}
+.plot-annotations time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.plot-annotations li span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.plot-annotations small { color: var(--annotation); margin-right: 8px; }
+.plot-annotations p { margin: 4px 0 0; color: var(--text-muted); white-space: pre-wrap; }
+.chart-tooltip .annotation-caption {
+  margin: 8px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255,255,255,.14);
+}
+.chart-tooltip .annotation-caption small { margin: 0 0 3px; color: #fbbf24; }
+.annotation-caption span {
+  display: block;
+  max-width: min(240px, 100%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .chart-foot {
   margin-top: 16px;
