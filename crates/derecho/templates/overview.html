@@ -50,8 +50,8 @@
         <a href="{{ self.url_self() }}&amp;view=fleet" class="nav-link{% if fleet %} active{% endif %}" {% if fleet %}aria-current="page"{% endif %}>Fleet{% if attention %}<span class="fleet-dot" title="Collection needs attention"><span class="sr-only"> · Collection needs attention</span></span>{% endif %}</a>
       </nav>
       {% if total_live > 0 %}
-      <span class="live-pill" title="Active browser visitors across all sites in the last 5 minutes">
-        <span class="status-dot" aria-hidden="true"></span>{{ total_live }} online
+      <span class="live-pill" title="Sum of active visitor IDs per site in the last 5 minutes">
+        <span class="status-dot" aria-hidden="true"></span>{{ total_live }} active now
       </span>
       {% endif %}
     </div>
@@ -93,28 +93,28 @@
       <div class="kpi-strip kpi-strip-flush">
         <div class="kpi">
           <div class="kpi-label" title="Browser-confirmed pageviews">Pageviews {% if let Some(d) = pv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val human">{{ self.num(total_pv) }}</div>
-          <div class="kpi-sub">{{ sites_with_js }} of {{ total_sites }} sites with visits</div>
+          <div class="kpi-val human">{% if browser_seen %}{{ self.num(total_pv) }}{% else %}—{% endif %}</div>
+          <div class="kpi-sub">{{ sites_with_js }} of {{ total_sites }} sites with pageviews</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Visitors {% if let Some(d) = uv_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val">{{ self.num(total_uv) }}</div>
-          <div class="kpi-sub">Daily visitor IDs</div>
+          <div class="kpi-val">{% if browser_seen %}{{ self.num(total_uv) }}{% else %}—{% endif %}</div>
+          <div class="kpi-sub">IDs per site per UTC day</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">AI referrals {% if let Some(d) = ai_ref_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val human">{{ self.num(total_ai_ref) }}</div>
+          <div class="kpi-val human">{% if browser_seen %}{{ self.num(total_ai_ref) }}{% else %}—{% endif %}</div>
           <div class="kpi-sub">Included in pageviews</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">AI requests {% if let Some(d) = ai_crawl_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val {% if total_ai_crawl > 0 %}ai{% else %}muted{% endif %}">{{ self.num(total_ai_crawl) }}</div>
+          <div class="kpi-val {% if total_ai_crawl > 0 %}ai{% else %}muted{% endif %}">{% if server_seen %}{{ self.num(total_ai_crawl) }}{% else %}—{% endif %}</div>
           <div class="kpi-sub">Assistants + crawlers</div>
         </div>
-        <div class="kpi" title="{{ self.num(total_unverified) }} unverified browser-like requests, {{ self.num(total_automated) }} automated requests">
+        <div class="kpi" title="{{ self.num(total_unverified) }} unverified browser-like requests, {{ self.num(total_automated) }} bot requests">
           <div class="kpi-label">Other requests {% if let Some(d) = req_delta %}<span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
-          <div class="kpi-val">{{ self.num(total_requests) }}</div>
-          <div class="kpi-sub">{{ self.num(total_unverified) }} unverified · {{ self.num(total_automated) }} automated</div>
+          <div class="kpi-val">{% if server_seen %}{{ self.num(total_requests) }}{% else %}—{% endif %}</div>
+          <div class="kpi-sub">{% if server_seen %}{{ self.num(total_unverified) }} unverified · {{ self.num(total_automated) }} bot req{% else %}Requires server data{% endif %}</div>
         </div>
       </div>
     </section>
@@ -143,7 +143,7 @@
             <th scope="col" aria-sort="descending"><button type="button">Pageviews</button></th>
             <th scope="col"><button type="button">Visitors</button></th>
             <th scope="col"><button type="button">AI requests</button></th>
-            <th scope="col"><button type="button" title="Unverified and automated requests">Other</button></th>
+            <th scope="col"><button type="button" title="Unverified requests and bot requests">Other requests</button></th>
             <th scope="col">{% if hours <= 24 || hours % 24 != 0 %}{{ hours }}h{% else %}{{ hours / 24 }}d{% endif %}</th>
             <th scope="col">Status</th>
           </tr></thead>
@@ -151,7 +151,7 @@
           {% for card in cards %}
           <tr {% if card.pageviews == 0 && card.ai_crawlers == 0 && card.server_requests == 0 %}class="quiet-site"{% endif %}>
             <th scope="row">
-              <a href="{{ self.url_site(card.site_id) }}" title="{{ card.primary_domain }} · {{ card.live_visitors }} online · {{ card.ai_referrals }} AI referrals">
+              <a href="{{ self.url_site(card.site_id) }}" title="{{ card.primary_domain }} · {{ card.live_visitors }} active now · {% if card.has_browser_data %}{{ card.ai_referrals }} AI referrals{% else %}AI referrals —{% endif %}">
                 {% if card.primary_domain.is_empty() %}{{ card.site_id }}{% else %}{{ card.primary_domain }}{% endif %}</a>
               {% if card.show_slug() %}<small>{{ card.site_id }}</small>{% endif %}
             </th>
@@ -160,7 +160,7 @@
             {% call metric(card.has_server, card.ai_crawlers, card.ai_change) %}
             {% call metric(card.has_server, card.server_requests, card.req_delta) %}
             <td><canvas class="sparkline" data-hours="{{ hours }}" data-series="{{ card.timeseries_json }}" aria-hidden="true"></canvas></td>
-            <td title="{{ card.mode }} · {{ card.capture_tooltip }} · {{ card.unverified_requests }} unverified · {{ card.automated_requests }} automated">
+            <td title="{{ card.mode }} · {{ card.capture_tooltip }} · {{ card.automated_requests }} bot req · Time since agent contact">
               <span class="site-status {{ card.agent_state }}">{{ card.status }}{% if let Some(ts) = card.agent_last_seen %} · <span data-ts="{{ ts }}">{{ ts }}</span>{% endif %}</span>
             </td>
           </tr>
@@ -176,13 +176,13 @@
       <div class="block-head">
         <div class="health-title-group">
 
-          <h1 class="panel-title">Fleet health</h1>
+          <h1 class="panel-title">Fleet health</h1><span class="muted">Current status</span>
           <span class="health-pill health-{{ overall_status_class }}">
             <span class="health-dot dot-{{ overall_status_class }}" aria-hidden="true"></span>{{ overall_status_label }}
           </span>
         </div>
         <div style="display: flex; align-items: center; gap: 10px">
-          <button id="probe-btn" class="btn btn-cobalt" type="button" title="Check all site domains for d.js right now (runs automatically once/day)">Check d.js</button>
+          <button id="probe-btn" class="btn btn-cobalt" type="button" title="Check each site’s primary homepage for d.js right now (runs automatically once/day)">Check d.js</button>
           <span class="muted mono" style="font-size: var(--text-sm)">hub v{{ hub_version }}</span>
         </div>
       </div>
@@ -200,7 +200,7 @@
                   <th>Agent</th>
                   <th>Sites</th>
                   <th>Version</th>
-                  <th class="num">Spool</th>
+                  <th class="num">Queued</th>
                   <th class="num">Contact</th>
                   <th class="num">Last delivery</th>
                 </tr>

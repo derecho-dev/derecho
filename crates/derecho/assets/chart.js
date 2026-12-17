@@ -123,7 +123,9 @@
       else el.textContent = `${b} B`;
     });
     scope.querySelectorAll("[data-exact]").forEach((el) => {
-      el.textContent = new Date(+el.dataset.exact * 1000).toLocaleString();
+      el.textContent = new Date(+el.dataset.exact * 1000).toLocaleString(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+      });
     });
     const nowSec = Math.floor(Date.now() / 1000);
     scope.querySelectorAll("[data-ts]").forEach((el) => {
@@ -475,7 +477,7 @@
       const roles = ["assistants", "crawlers", "referrals"];
       for (const role of roles) {
         if (list.querySelector('[data-role="' + role + '"][data-old]'))
-          select.add(new Option(role, role));
+          select.add(new Option(({assistants:"Assistant req", crawlers:"Crawler req", referrals:"AI referrals"})[role], role));
       }
       if (select.length > 1) bar.append(select);
     }
@@ -594,7 +596,7 @@
     const canvases = document.querySelectorAll("canvas.sparkline");
     if (!canvases.length) return;
     const dpr = window.devicePixelRatio || 1;
-    const colors = { bot_hits: "#64748b", ai_crawler_hits: "#a78bfa", pageviews: "#4ade80" };
+    const colors = { bot_hits: "#64748b", ai_crawler_hits: "#a78bfa", pageviews: "#22c55e" };
     canvases.forEach((cv) => {
       const rawPts = JSON.parse(cv.dataset.series || "[]");
       const pts = densifySeries(rawPts, cv.dataset.hours);
@@ -640,6 +642,8 @@
   if (!canvas) return;
   const tooltip = document.getElementById("chart-tooltip");
   const labels = {
+    traffic: "Pageviews & AI requests",
+    other: "Other pageviews",
     views: "Pageviews",
     visitors: "Visitors",
     ai: "AI requests",
@@ -651,12 +655,15 @@
     crawlers: "Crawlers",
   };
   const plot = JSON.parse(canvas.dataset.plot);
-  const { current, previous, from, end, step, band } = plot;
+  const { current, previous, from, end, step, bands } = plot;
   if (canvas.dataset.primaryLabel) labels[canvas.dataset.metricStart] = canvas.dataset.primaryLabel;
   const n = current.length;
   if (!n) return;
-  const compare = document.getElementById("compare"),
-    overlay = document.getElementById("overlay");
+  const compare = document.getElementById("compare");
+  const resetTraffic = document.getElementById("all-traffic");
+  const hasServer = !!document.querySelector('.metric [data-metric="ai"]:enabled');
+  const mutedSegments = new Set();
+  let legendState;
   const key = document.getElementById("plot-key");
   const title = document.getElementById("plot-title");
   const buttons = document.querySelectorAll("button[data-metric]");
@@ -684,7 +691,7 @@
     delta.textContent = !text
       ? "— No comparison"
       : /^(—|[+-]?0(%|s| pp)?)$/.test(text)
-        ? "—"
+        ? "No change"
         : text + " vs prev";
     const figure = button.querySelector(".kpi-val");
     figure.classList.toggle("zero", /^0s?$/.test(figure.textContent));
@@ -751,6 +758,22 @@
       delta.textContent = baseline;
     };
   });
+  // Referrals are a subset of views. Use the same disjoint pieces for
+  // the bars, hover totals, previous marks and historical band selection.
+  function amount(bucket, id) {
+    if (id === "other") return Math.max(0, bucket.views - bucket.referrals);
+    if (id === "referrals" && resetTraffic) return Math.min(bucket.referrals, bucket.views);
+    return bucket[id];
+  }
+  function segments() {
+    if (metric === "traffic" && hasServer) return ["other", "referrals", "ai"];
+    if (metric === "traffic" || (metric === "views" && resetTraffic)) return ["other", "referrals"];
+    return [metric];
+  }
+  function stackTotal(bucket, ids) {
+    if (ids.length === 1) return amount(bucket, ids[0]);
+    return ids.reduce((total, id) => total + amount(bucket, id), 0);
+  }
   function paint() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight;
@@ -761,32 +784,32 @@
     const ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
     const aiTimeline = reportTab === "ai";
-    const referralLine = aiTimeline && metric !== "referrals" && !!overlay.querySelector('option[value="referrals"]');
-    const priorLabel = "Previous " + labels[metric].replace(/^[A-Z](?![A-Z])/, (letter) => letter.toLowerCase());
-    const canOverlay = metric === "views";
-    const second = canOverlay ? overlay.value : "";
-    if (title && !title.hidden)
-      title.textContent = referralLine
-        ? labels[metric] + " & AI referrals"
-        : labels[metric] + (second && second !== "referrals" ? " + " + labels[second] : "") + " over time";
-    buttons.forEach((b) => b.classList.toggle("alongside", b.dataset.metric === second));
-    const hasPrev =
-      previous &&
-      (["ai", "requests", "assistants", "crawlers"].includes(metric) ? plot.server : plot.same) &&
-      previous.some((b) => b[metric] != null);
+    const referralLine = aiTimeline && metric !== "referrals" && !!resetTraffic;
+    const parts = segments();
+    const visible = parts.filter(id => !mutedSegments.has(id));
+    const priorLabel = metric === "traffic" || visible.length !== parts.length ? "Previous" :
+      "Previous " + labels[metric].replace(/^[A-Z](?![A-Z])/, (letter) => letter.toLowerCase());
+    if (title && !title.hidden) {
+      title.textContent = metric === "traffic" ? (hasServer ? labels.traffic : "Pageviews over time")
+        : referralLine ? labels[metric] + " & AI referrals" : labels[metric] + " over time";
+      canvas.setAttribute("aria-label", title.textContent + ". Use arrows to inspect, Shift and arrows to select, Enter to open.");
+    }
+    const comparable = visible.every(id =>
+      ["ai", "requests", "assistants", "crawlers"].includes(id) ? plot.server : plot.same);
+    const priorValues = previous && comparable && visible.length
+      ? previous.map(b => stackTotal(b, visible)) : [];
+    const hasPrev = priorValues.some(v => v != null);
     compare.parentNode.hidden = !hasPrev;
-    overlay.parentNode.hidden = !canOverlay || overlay.options.length === 1;
     const showPrev = hasPrev && compare.checked;
-    const typical =
-      metric === "views" && band.some((b, i) => b && b[1] > b[0] && (band[i - 1] || band[i + 1]));
-    // AI referrals are already pageviews. Only independent requests add height.
-    const subset = second === "referrals";
-    const totals = current.map((b) => (b[metric] || 0) + (second && !subset ? b[second] || 0 : 0));
+    const bandKey = visible[0] === "views" ? "other+referrals" : visible.join("+");
+    const band = bands?.[bandKey] || [];
+    const typical = band.some((b, i) => b && b[1] > b[0] && (band[i - 1] || band[i + 1]));
+    const totals = current.map(b => stackTotal(b, visible));
     const max = Math.max(
       3,
       ...totals,
       ...(referralLine ? current.map((b) => b.referrals) : []),
-      ...(showPrev ? previous.map((b) => b[metric] || 0) : []),
+      ...(showPrev ? priorValues : []),
       ...(typical ? band.map((b) => b?.[1] || 0) : []),
     );
     const power = 10 ** Math.floor(Math.log10(max / 4));
@@ -846,10 +869,9 @@
       ctx.fillText(label, Math.max(left + half, Math.min(right - half, x(i))), h - 9);
     }
     const ghost = getVar("--text-muted"), slate = "#8494aa";
-    const series = [[current, metric, color(metric)]];
-    if (second) series.push([current, second, color(second)]);
-    if (referralLine) series.push([current, "referrals", color("referrals")]);
-    if (showPrev) series.push([previous, metric, ghost]);
+    const layers = visible.map(id => ({
+      id, tone: color(id), alpha: ({other: .88, views: .88, referrals: .92, ai: .90})[id] ?? 1,
+    }));
     const group = Math.min(slot * 0.78, 68);
     const bar = group * 0.88;
     if (anchor >= 0 && hover >= 0) {
@@ -895,23 +917,26 @@
       const total = totals[i];
       if (total <= 0) continue;
       const top = y(total);
-      const split = second ? Math.min(current[i][second] || 0, total) : 0;
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(x(i) - bar / 2, top, bar, base - top, [2, 2, 0, 0]);
       ctx.clip();
-      ctx.fillStyle = series[0][2];
-      ctx.fillRect(x(i) - bar / 2, top, bar, base - top);
-      if (split) {
-        ctx.fillStyle = series[1][2];
-        ctx.fillRect(x(i) - bar / 2, top, bar, y(total - split) - top);
+      let level = 0;
+      for (const {id, tone, alpha} of layers) {
+        const height = amount(current[i], id);
+        if (!height) continue;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = tone;
+        const bottom = y(level);
+        level += height;
+        ctx.fillRect(x(i) - bar / 2, y(level), bar, bottom - y(level));
       }
       ctx.restore();
     }
     if (showPrev) {
       // A contrasting keyline keeps caps visible on both the fill and the canvas.
       for (let i = 0; i < n; i++) {
-        const prior = previous[i][metric];
+        const prior = priorValues[i];
         if (!(prior > 0)) continue;
         const top = Math.round(y(prior));
         ctx.fillStyle = "rgba(8,12,18,.72)";
@@ -964,7 +989,12 @@
       }
       ctx.restore();
     }
-    if (hover >= 0) {
+    if (!visible.length) {
+      ctx.textAlign = "center";
+      ctx.fillStyle = getVar("--text-muted");
+      ctx.fillText("Select a series below", w / 2, base / 2);
+    }
+    if (hover >= 0 && visible.length) {
       const t = from + hover * step;
       const heading = document.createElement("strong");
       heading.textContent = stamp(t);
@@ -980,25 +1010,16 @@
         card.append(row);
       }
       const point = current[hover];
-      if (second) {
-        const extra = subset ? Math.min(point[second] ?? 0, totals[hover]) : point[second];
-        const parts = [
-          [subset ? "Other pageviews" : labels[metric], subset ? totals[hover] - extra : point[metric], metric],
-          [labels[second], extra, second],
-        ];
-        for (const [name, amount, id] of parts.sort((a, b) => b[1] - a[1])) {
-          if (amount || !totals[hover]) entry(name, value(amount, id), color(id));
-        }
-      } else entry(labels[metric], value(point[metric], metric), color(metric));
+      for (const {id, tone} of layers) entry(labels[id], value(amount(point, id), id), tone);
+      if (visible.length > 1) entry(metric === "traffic" ? "Combined total" : "Total", value(totals[hover], metric));
       if (referralLine) entry(labels.referrals, value(point.referrals, "referrals"), color("referrals"));
-      if (typical && band[hover]) entry("Typical", band[hover].join(" – "), slate);
       if (showPrev) {
-        entry(second || referralLine ? priorLabel : "Previous", value(previous[hover][metric], metric), ghost);
+        entry(priorLabel, value(priorValues[hover], metric), ghost);
         const date = document.createElement("small");
         date.textContent = stamp(t - Math.max(86400, end - from));
         card.append(date);
       }
-      if (second) entry("Total", value(totals[hover], metric));
+      if (typical && band[hover]) entry("Typical", band[hover].join(" – "), slate);
       const tw = tooltip.offsetWidth,
         th = tooltip.offsetHeight;
       // Prefer the side with more room. Lift the tooltip just clear of any
@@ -1011,25 +1032,42 @@
       for (let i = 0; i < n; i++) {
         if (x(i) + group / 2 < tx || x(i) - group / 2 > tx + tw) continue;
         if (totals[i] > 0) ty = Math.min(ty, y(totals[i]) - th - 6);
-        for (const [data, m] of series) {
-          if (data[i][m] > 0) ty = Math.min(ty, y(data[i][m]) - th - 6);
-        }
+        if (showPrev && priorValues[i] > 0) ty = Math.min(ty, y(priorValues[i]) - th - 6);
+        if (referralLine) ty = Math.min(ty, y(current[i].referrals) - th - 6);
       }
       tooltip.style.top = Math.max(0, ty) + "px";
       tooltip.style.left = tx + "px";
     }
-    tooltip.classList.toggle("visible", hover >= 0);
+    tooltip.classList.toggle("visible", hover >= 0 && visible.length > 0);
+    // Keep the buttons in place while scrubbing or using the keyboard.
+    const state = [reportTab, metric, showPrev, typical, document.documentElement.dataset.theme].join(":");
+    if (legendState === state) return;
+    legendState = state;
+    const focused = key.contains(document.activeElement) ? document.activeElement.dataset.segment : null;
     key.replaceChildren();
-    function legend(text, tone, style = "") {
-      const span = document.createElement("span");
-      span.textContent = text;
-      span.className = style;
-      span.style.setProperty("--tone", tone);
-      key.append(span);
+    function legend(text, tone, style = "", id = null) {
+      const el = document.createElement(id ? "button" : "span");
+      el.textContent = text;
+      el.className = style;
+      el.style.setProperty("--tone", tone);
+      if (id) {
+        el.type = "button";
+        el.dataset.segment = id;
+        el.setAttribute("aria-pressed", String(!mutedSegments.has(id)));
+        el.onclick = () => {
+          if (mutedSegments.has(id)) mutedSegments.delete(id);
+          else mutedSegments.add(id);
+          legendState = null;
+          hover = anchor = -1;
+          paint();
+        };
+      }
+      key.append(el);
+      if (id && focused === id) el.focus({preventScroll:true});
     }
-    legend(subset ? "Other pageviews" : labels[metric], color(metric));
+    for (const id of parts)
+      legend(labels[id], color(id), "", parts.length > 1 && !aiTimeline ? id : null);
     if (referralLine) legend(labels.referrals, color("referrals"), "line");
-    if (second) legend(labels[second], color(second));
     if (showPrev) legend(priorLabel, ghost, "prior");
     if (typical) legend("Typical · same weekday", slate, "typical");
     const note = document.createElement("small");
@@ -1039,16 +1077,20 @@
       (n > 1 && end % 3600 === 0
         ? matchMedia("(pointer: coarse), (max-width: 600px)").matches
           ? " · Tap for values"
-          : " · Drag to inspect"
+          : " · Drag to zoom"
         : "");
     note.title =
-      "Typical shows the middle half of up to eight earlier weeks at matching UTC hours, with at least four active samples. Shift + arrows selects an interval. Enter opens it.";
+      "Typical shows the middle half of up to eight previous weeks at matching UTC hours. Only weeks with data for every selected source qualify. At least four nonzero samples are required. Shift + arrows selects an interval. Enter opens it.";
+    if (typical) key.querySelector(".typical").title = note.title.split(" Shift")[0];
     key.append(note);
   }
   const logSeries = document.getElementById("log-series");
   if (logSeries) logSeries.onchange = () => select(logSeries.value);
   function select(m) {
     metric = m;
+    mutedSegments.clear();
+    legendState = null;
+    if (resetTraffic) resetTraffic.hidden = reportTab !== "overview" || m === "traffic";
     if (reportTab === "ai") aiMetric = m;
     else overviewMetric = m;
     if (logSeries) logSeries.value = m;
@@ -1064,11 +1106,13 @@
     (b) =>
       (b.onclick = () => {
         const reset = reportTab === "ai" && b.dataset.metric === metric && b.closest(".role-stats");
-        select(reset ? defaultAi : b.dataset.metric);
+        const clear = resetTraffic && reportTab === "overview" && b.dataset.metric === metric;
+        select(clear ? "traffic" : reset ? defaultAi : b.dataset.metric);
         if (!b.closest(".metric")) canvas.scrollIntoView({ block: "center" });
       }),
   );
-  compare.onchange = overlay.onchange = paint;
+  if (resetTraffic) resetTraffic.onclick = () => select("traffic");
+  compare.onchange = paint;
   canvas.onpointermove = (e) => {
     hover = indexAt(e);
     paint();

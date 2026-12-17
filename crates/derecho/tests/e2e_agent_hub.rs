@@ -385,7 +385,7 @@ async fn e2e_agent_tails_caddy_log_ships_zstd_batch_and_dedups_with_js_beacon() 
         .json()
         .await
         .unwrap();
-    assert_eq!(mcp_list["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(mcp_list["result"]["tools"].as_array().unwrap().len(), 21);
 
     let mcp_call: serde_json::Value = client
         .post(format!("{base_url}/mcp"))

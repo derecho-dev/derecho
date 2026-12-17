@@ -34,7 +34,7 @@ Script-only trackers can't see crawlers or AI assistants that never run JavaScri
 - **No cookies, no consent banner.** Ephemeral daily visitor hashes rotate daily (UTC); in first-party agent or edge mode, raw IPs never leave your origin.
 - **One ~8 MB binary.** Embedded SQLite, built-in location lookup that updates monthly, and no external database — runs right beside Nginx or Caddy on the box you already have.
 - **Runs anywhere.** Standalone on one VPS, hub-and-spoke across many servers, or serverless at the edge on Cloudflare, Vercel, and Netlify.
-- **Built for coding agents.** Point Claude Code, Codex, or Cursor at [`derecho.dev/llms.txt`](https://derecho.dev/llms.txt) to install, verify, and manage sites over MCP.
+- **Built for coding agents.** Point Claude Code, Codex, or Cursor at [`derecho.dev/llms.txt`](https://derecho.dev/llms.txt) to install, verify, and manage sites over MCP. The [MCP tools](https://derecho.dev/docs/mcp-tools) also manage goals, ordered funnels, and timeline annotations. Goals and funnels defined in `server.toml` are read-only over MCP.
 
 ## Quick start
 

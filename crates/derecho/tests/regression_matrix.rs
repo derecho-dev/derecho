@@ -1058,8 +1058,8 @@ async fn regression_9_overview_hybrid_badge_and_kpi_slice_pages() {
 
     // All 5 KPI slice routes return 200 with expected slice content.
     for (slug, expected) in [
-        ("pageviews", "Hourly verified pageviews"),
-        ("visitors", "Hourly unique visitors"),
+        ("pageviews", "Hourly pageviews"),
+        ("visitors", "Hourly visitors"),
         ("ai-referrals", "ChatGPT"),
         ("ai-crawlers", "GPTBot"),
         ("requests", "/wp-login.php"),
@@ -1079,4 +1079,355 @@ async fn regression_9_overview_hybrid_badge_and_kpi_slice_pages() {
     }
 
     handle.abort();
+}
+
+mod mcp_site_tools {
+    use super::*;
+    use derecho_core::config::{GoalConfig, SiteFunnelConfig, SiteFunnelStepConfig};
+    use serde_json::{Value, json};
+
+    struct Mcp(reqwest::RequestBuilder);
+
+    impl Mcp {
+        async fn rpc(&self, method: &str, params: Value) -> Value {
+            let reply: Value = self
+                .0
+                .try_clone()
+                .unwrap()
+                .json(&json!({"jsonrpc":"2.0","id":7,"method":method,"params":params}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(reply["id"], 7);
+            reply
+        }
+
+        async fn call(&self, name: &str, args: Value) -> Value {
+            let reply = self
+                .rpc("tools/call", json!({"name":name,"arguments":args}))
+                .await;
+            assert!(reply.get("error").is_none(), "{name}: {reply}");
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+
+        async fn rejects(&self, name: &str, args: Value, reason: &str) {
+            let reply = self
+                .rpc("tools/call", json!({"name":name,"arguments":args}))
+                .await;
+            assert_eq!(reply["error"]["code"], -32602, "{name}: {reply}");
+            assert!(
+                reply["error"]["message"].as_str().unwrap().contains(reason),
+                "{name}: {reply}"
+            );
+        }
+    }
+
+    async fn hub() -> (
+        Mcp,
+        Arc<SqliteStore>,
+        tokio::task::JoinHandle<()>,
+        tempfile::TempDir,
+    ) {
+        let mut cfg = Config {
+            mode: Mode::Server,
+            ..Default::default()
+        };
+        cfg.server.admin_token = "mcp-test".into();
+        cfg.sites[0].goals.push(GoalConfig {
+            name: "Signup".into(),
+            event: Some("signup".into()),
+            path: None,
+        });
+        cfg.sites[0].funnels.push(SiteFunnelConfig {
+            name: "Signup flow".into(),
+            steps: vec![
+                SiteFunnelStepConfig {
+                    label: "Home".into(),
+                    event: None,
+                    path: Some("/".into()),
+                },
+                SiteFunnelStepConfig {
+                    label: "Signup".into(),
+                    event: Some("signup".into()),
+                    path: None,
+                },
+            ],
+        });
+        let (base, store, task, dir) = spawn_test_hub(cfg).await;
+        let client = Mcp(reqwest::Client::new()
+            .post(format!("{base}/mcp"))
+            .bearer_auth("mcp-test"));
+        (client, store, task, dir)
+    }
+
+    #[tokio::test]
+    async fn discovery_and_site_validation() {
+        let (m, _store, task, _dir) = hub().await;
+        let reply = m.rpc("tools/list", json!({})).await;
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 21);
+        for name in [
+            "list_goals",
+            "list_funnels",
+            "upsert_funnel",
+            "delete_funnel",
+            "list_annotations",
+            "annotate_site",
+            "delete_annotation",
+        ] {
+            let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("site"))
+            );
+            if name == "upsert_funnel" {
+                assert_eq!(schema["properties"]["steps"]["minItems"], 2);
+                assert_eq!(schema["properties"]["steps"]["maxItems"], 5);
+            }
+            m.rejects(name, json!({}), "site").await;
+            m.rejects(name, json!({"site":"missing"}), "does not exist")
+                .await;
+        }
+        assert!(!tools.iter().any(|t| t["name"] == "get_recent_events"
+            || t["name"].as_str().unwrap().contains("share_link")));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn merged_goals_and_funnels() {
+        let (m, _store, task, _dir) = hub().await;
+        let site = json!({"site":"default"});
+        for path in ["/start", "/finish"] {
+            m.call(
+                "upsert_goal",
+                json!({"site":"default","name":"Visit","path":path}),
+            )
+            .await;
+            let goals = m.call("list_goals", site.clone()).await;
+            assert_eq!(goals["goals"].as_array().unwrap().len(), 2);
+            assert_eq!(goals["goals"][0]["source"], "toml");
+            assert_eq!(goals["goals"][1]["source"], "db");
+            assert_eq!(goals["goals"][1]["path"], path);
+        }
+        m.call("delete_goal", json!({"site":"default","name":"Visit"}))
+            .await;
+        assert_eq!(
+            m.call("list_goals", site.clone()).await["goals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let step = json!({"kind":"page","target":"/start"});
+        let finish = json!({"label":"Done","kind":"event","target":"signup"});
+        for tool in ["upsert_funnel", "delete_funnel"] {
+            m.rejects(
+                tool,
+                json!({"site":"default","name":" signup FLOW ","steps":[step,finish]}),
+                "server.toml",
+            )
+            .await;
+        }
+        for count in [0, 1, 6] {
+            m.rejects(
+                "upsert_funnel",
+                json!({"site":"default","name":"Flow","steps":vec![step.clone();count]}),
+                "2 to 5",
+            )
+            .await;
+        }
+        for (bad, field) in [
+            (json!({"kind":"visit","target":"/"}), "kind"),
+            (json!({"kind":"event","target":" "}), "target"),
+            (json!({"kind":"event","target":"x","label":1}), "label"),
+        ] {
+            m.rejects(
+                "upsert_funnel",
+                json!({"site":"default","name":"Flow","steps":[step,bad]}),
+                field,
+            )
+            .await;
+        }
+        for count in [2, 5] {
+            let mut steps = vec![step.clone(); count - 1];
+            steps.push(finish.clone());
+            m.call(
+                "upsert_funnel",
+                json!({"site":"default","name":"Flow","steps":steps}),
+            )
+            .await;
+            let result = m.call("list_funnels", site.clone()).await;
+            assert_eq!(result["funnels"].as_array().unwrap().len(), 2);
+            assert_eq!(result["funnels"][0]["name"], "Signup flow");
+            let saved = &result["funnels"][1]["steps"];
+            assert_eq!(saved.as_array().unwrap().len(), count);
+            assert_eq!(saved[0]["label"], "/start");
+            assert_eq!(saved[count - 1], finish);
+        }
+        let key = json!({"site":"default","name":"Flow"});
+        m.call("delete_funnel", key.clone()).await;
+        m.rejects("delete_funnel", key, "not found").await;
+        assert_eq!(
+            m.call("list_funnels", site).await["funnels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn funnel_ownership_is_site_scoped_and_survives_catalog_changes() {
+        let (m, store, task, _dir) = hub().await;
+        // Simulate a DB funnel created before its TOML override was installed.
+        let step = derecho_core::storage::query::FunnelStepConfig {
+            kind: "page".into(),
+            target: "/".into(),
+            label: "Original".into(),
+        };
+        let steps = [step.clone(), step];
+        store
+            .upsert_site_funnel("default", "signup FLOW", &steps)
+            .unwrap();
+        let list = m.call("list_funnels", json!({"site":"default"})).await;
+        assert_eq!(list["funnels"].as_array().unwrap().len(), 1);
+        assert_eq!(list["funnels"][0]["steps"][0]["label"], "Home");
+        let second = json!({"site":"second"});
+        let config = json!({"id":"second","domains":["second.example"]});
+        m.call("upsert_site", config.clone()).await;
+        assert_eq!(
+            m.call("list_goals", second.clone()).await["goals"],
+            json!([])
+        );
+        m.call(
+            "upsert_funnel",
+            json!({"site":"second","name":"Trial","steps":steps}),
+        )
+        .await;
+        m.rejects(
+            "upsert_funnel",
+            json!({"site":"second","name":"trial","steps":steps}),
+            "capitalization",
+        )
+        .await;
+        m.rejects(
+            "delete_funnel",
+            json!({"site":"default","name":"Trial"}),
+            "not found",
+        )
+        .await;
+        assert_eq!(
+            m.call("list_funnels", second.clone()).await["funnels"][0]["name"],
+            "Trial"
+        );
+        m.call("annotate_site", json!({"site":"second","label":"Launch"}))
+            .await;
+        assert_eq!(
+            m.call("list_annotations", json!({"site":"default"})).await["annotations"],
+            json!([])
+        );
+        m.call(
+            "upsert_funnel",
+            json!({"site":"default","name":"Trial","steps":steps}),
+        )
+        .await;
+        m.call("delete_site", json!({"id":"second"})).await;
+        let surviving = m.call("list_funnels", json!({"site":"default"})).await;
+        assert_eq!(surviving["funnels"][1]["name"], "Trial");
+        m.call("upsert_site", config).await;
+        assert_eq!(
+            m.call("list_funnels", second.clone()).await["funnels"],
+            json!([])
+        );
+        assert_eq!(
+            m.call("list_annotations", second).await["annotations"][0]["label"],
+            "Launch"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn annotations_are_site_scoped_and_time_bounded() {
+        let (m, _store, task, _dir) = hub().await;
+        m.call(
+            "upsert_site",
+            json!({"id":"second","domains":["second.example"]}),
+        )
+        .await;
+        let now = chrono::Utc::now().timestamp();
+        let entry = m
+            .call(
+                "annotate_site",
+                json!({"site":"second","label":"  Launch  "}),
+            )
+            .await;
+        let id = entry["id"].as_i64().unwrap();
+        assert!(entry["ts"].as_i64().unwrap() >= now);
+        assert_eq!(entry["label"], "Launch");
+        assert_eq!(entry["kind"], "deploy");
+        assert!(entry["note"].is_null());
+        let label = "é".repeat(120);
+        let note = "文".repeat(300);
+        let payload = json!({
+            "site": "second", "label": label, "note": format!(" {note} "),
+            "kind": "post", "ts": now - 7200
+        });
+        let old = m.call("annotate_site", payload).await;
+        assert_eq!(
+            old,
+            json!({"site":"second","id":old["id"],"label":label,"note":note,"kind":"post","ts":now-7200})
+        );
+        m.call(
+            "annotate_site",
+            json!({"site":"second","label":"Future","ts":now+3600}),
+        )
+        .await;
+        let list = m.call("list_annotations", json!({"site":"second"})).await;
+        assert_eq!(list["hours"], 720);
+        assert_eq!(list["annotations"].as_array().unwrap().len(), 2);
+        assert_eq!(list["annotations"][0]["note"], note);
+        let short = m
+            .call("list_annotations", json!({"site":"second","hours":0}))
+            .await;
+        assert_eq!(short["hours"], 1);
+        assert_eq!(short["annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(short["annotations"][0]["id"], id);
+        assert_eq!(
+            m.call("list_annotations", json!({"site":"second","hours":99999}))
+                .await["hours"],
+            8760
+        );
+        m.rejects(
+            "delete_annotation",
+            json!({"site":"default","id":id}),
+            "not found",
+        )
+        .await;
+        let key = json!({"site":"second","id":id});
+        assert_eq!(
+            m.call("delete_annotation", key.clone()).await,
+            json!({"deleted":id})
+        );
+        m.rejects("delete_annotation", key, "not found").await;
+        for (field, bad) in [
+            ("label", json!(" ")),
+            ("label", json!("é".repeat(121))),
+            ("note", json!("文".repeat(301))),
+            ("kind", json!("push")),
+            ("ts", json!("12")),
+        ] {
+            let mut args = json!({"site":"second","label":"x"});
+            args[field] = bad;
+            m.rejects("annotate_site", args, field).await;
+        }
+        task.abort();
+    }
 }

@@ -40,7 +40,6 @@ struct SiteRow {
     visitor_change: Option<String>,
     has_server: bool,
     server_requests: i64,
-    unverified_requests: i64,
     automated_requests: i64,
     req_delta: Option<String>,
     live_visitors: i64,
@@ -87,6 +86,8 @@ struct OverviewTemplate {
     total_live: i64,
     sites_with_js: usize,
     total_sites: usize,
+    server_seen: bool,
+    browser_seen: bool,
     total_pv: i64,
     pv_delta: Option<String>,
     total_uv: i64,
@@ -207,6 +208,7 @@ struct DashboardTemplate {
     now: i64,
 }
 
+const DURATION_HELP: &str = "Average time between the first and last pageview. Single-page visits count as zero seconds. Requires at least 10 visits.";
 const STALE_SECS: i64 = 600;
 const OFFLINE_SECS: i64 = 3600;
 
@@ -247,7 +249,7 @@ impl Contact {
         match self {
             Self::Edge => "Edge contact",
             Self::Reporting => "Reporting",
-            Self::Queued => "Events queued",
+            Self::Queued => "Queued",
             Self::Stale => "Overdue",
             Self::Offline => "Offline",
         }
@@ -277,6 +279,9 @@ impl DashboardTemplate {
     }
     fn has_pages(&self) -> bool {
         self.history.pages.iter().any(|row| row.current > 0)
+    }
+    fn page_filtered(&self) -> bool {
+        self.filter.page.is_some()
     }
     fn has_providers(&self) -> bool {
         self.history
@@ -311,15 +316,18 @@ impl DashboardTemplate {
             _ => feed.all,
         }
     }
+    fn goal_share(&self, converted: &i64, rate: &f64) -> String {
+        goal_share(*converted, self.report.overview.unique_visitors, *rate)
+    }
     fn proof_summary(&self) -> String {
         let rows = self.verification();
         let total = rows.iter().map(|r| r.2).sum();
         if total == 0 {
-            return "No AI claims".into();
+            return "0 AI requests".into();
         }
         let (_, label, count) = rows.into_iter().max_by_key(|r| r.2).unwrap();
         format!(
-            "{} {} · {} req",
+            "{} {} · {} AI requests",
             self.share(&count, &total),
             label,
             fmt_num(total)
@@ -345,13 +353,12 @@ impl DashboardTemplate {
             .iter()
             .any(|a| Contact::of(a, self.now) >= Contact::Stale)
     }
-    fn verification(&self) -> [(&'static str, &'static str, i64); 4] {
+    fn verification(&self) -> [(&'static str, &'static str, i64); 3] {
         let r = &self.report.readership;
         [
-            ("signed", "signed", r.signed),
-            ("address", "address checked", r.address_verified),
-            ("declared", "declared", r.declared),
-            ("excluded", "impersonations excluded", r.impersonated),
+            ("signed", "Signed", r.signed),
+            ("address", "IP matched", r.address_verified),
+            ("declared", "Declared", r.declared),
         ]
     }
 
@@ -473,9 +480,6 @@ const RECENT_PAGE_SIZE: usize = 20;
 const SLICE_PAGE_SIZE: usize = 10;
 
 fn format_delta(current: i64, previous: i64) -> Option<String> {
-    if current == 0 && previous == 0 {
-        return Some("—".into());
-    }
     if current == previous {
         return Some("0".into());
     }
@@ -504,12 +508,12 @@ fn render_login_html(state: &AppState, error_msg: Option<&str>) -> String {
         (true, false) => (
             "Password",
             "Enter your password",
-            "Enter your password to view site traffic, AI requests, and connected agents.",
+            "Enter your password to view site traffic, AI requests, and agents.",
         ),
         _ => (
             "Admin token",
             "drcho_adm_...",
-            "Enter your admin token to view site traffic, AI requests, and connected agents.",
+            "Enter your admin token to view site traffic, AI requests, and agents.",
         ),
     };
     let error_html = match error_msg {
@@ -768,7 +772,7 @@ fn render_setup_password_html(code: Option<&str>, error_msg: Option<&str>) -> St
     <p class="login-copy">{}</p>
     <a href="/" class="btn-primary" style="display:inline-block;text-align:center;text-decoration:none;">Go to sign in</a>"#,
             error_msg.unwrap_or(
-                "This password setup link has expired or was already used. Ask your agent to generate a new one."
+                "This password setup link has expired or was already used. Ask the administrator to generate a new one."
             )
         ),
     };
@@ -810,7 +814,7 @@ pub async fn handle_setup_password_get(
             StatusCode::CONFLICT,
             Html(render_setup_password_html(
                 None,
-                Some("Dashboard password is managed by server.toml and cannot be changed here."),
+                Some("Dashboard password is managed in the configuration file and cannot be changed here."),
             )),
         )
             .into_response();
@@ -836,7 +840,7 @@ pub async fn handle_setup_password_post(
             StatusCode::CONFLICT,
             Html(render_setup_password_html(
                 None,
-                Some("Dashboard password is managed by server.toml and cannot be changed here."),
+                Some("Dashboard password is managed in the configuration file and cannot be changed here."),
             )),
         )
             .into_response();
@@ -886,7 +890,7 @@ pub async fn handle_setup_password_post(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Html(render_setup_password_html(
                         None,
-                        Some("Failed to hash password. Ask your agent for a new link."),
+                        Some("Failed to hash password. Ask the administrator for a new link."),
                     )),
                 )
                     .into_response();
@@ -1106,12 +1110,12 @@ async fn render_overview(
             ("edge", "ok")
         } else if age > OFFLINE_SECS {
             offline_agents.push(a.agent_id.clone());
-            ("offline", "err")
+            ("Offline", "err")
         } else if age > STALE_SECS {
             stale_agents.push(a.agent_id.clone());
-            ("stale", "warn")
+            ("Overdue", "warn")
         } else {
-            ("online", "ok")
+            ("Reporting", "ok")
         };
         let version_mismatch = !edge && !a.version.is_empty() && a.version != hub_version;
         if version_mismatch {
@@ -1202,6 +1206,9 @@ async fn render_overview(
     let mut cards: Vec<SiteRow> = Vec::with_capacity(raw_cards.len());
     for c in raw_cards {
         let has_browser_data = c.overview.has_browser_data();
+        // Use recent observations only to distinguish quiet counts from unavailable
+        // sources on current presets. Historical ranges keep their own evidence.
+        let current = period.end >= to_ts - to_ts.rem_euclid(3600);
         let probe = probe_snapshot.get(&c.site_id);
         let probe_installed = probe.is_some_and(|p| p.installed && p.matched_site);
         if probe.is_some_and(|p| p.installed && !p.matched_site) {
@@ -1236,7 +1243,7 @@ async fn render_overview(
         let label = match (c.recent_sources.browser, c.recent_sources.server) {
             (true, true) => "Hybrid",
             (true, false) => "Browser",
-            (false, _) if probe_installed => "d.js ready",
+            (false, _) if probe_installed => "d.js detected",
             (false, true) => {
                 log_only_sites.push(c.site_id.clone());
                 "Logs only"
@@ -1244,21 +1251,21 @@ async fn render_overview(
             (false, false) => "No data",
         };
         let verified_pv = c.overview.hybrid_views + c.overview.js_only_views;
-        let match_rate = if verified_pv > 0 {
+        let match_rate = if verified_pv > 0 && c.has_server {
             format!(
-                " ({:.0}% log-matched)",
+                " ({:.0}% of pageviews)",
                 100.0 * c.overview.hybrid_views as f64 / verified_pv as f64
             )
         } else {
             String::new()
         };
-        let scope = if label == "d.js ready" {
+        let scope = if label == "d.js detected" {
             "Script detected in HTML. No browser views in the last 30 days."
         } else {
-            "Sources observed in the last 30 days."
+            "Hybrid = Browser script + server logs. Sources observed in the last 30 days."
         };
         let capture_tooltip = format!(
-            "{scope} Selected period: {} log + browser{match_rate}, {} browser-only, {} unverified log",
+            "{scope} Selected period: {} Hybrid{match_rate}, {} browser-only, {} unverified log",
             c.overview.hybrid_views, c.overview.js_only_views, c.overview.server_only_views
         );
 
@@ -1293,7 +1300,7 @@ async fn render_overview(
             .filter(|_| visitors.contains(&c.site_id));
         cards.push(SiteRow {
             primary_domain: domain_map.get(&c.site_id).cloned().unwrap_or_default(),
-            has_browser_data,
+            has_browser_data: has_browser_data || (current && c.recent_sources.browser),
             pv_delta: delta(c.overview.pageviews, c.previous.pageviews),
             req_delta: server_delta(server_requests, prev_site_requests),
             site_id: c.site_id.clone(),
@@ -1303,9 +1310,9 @@ async fn render_overview(
             ai_crawlers: c.overview.ai_crawler_hits,
             ai_change: server_delta(c.overview.ai_crawler_hits, c.previous.ai_crawler_hits),
             visitor_change,
-            has_server: c.has_server,
+            has_server: c.has_server || (current && c.recent_sources.server),
             server_requests,
-            unverified_requests: c.overview.server_only_views,
+
             automated_requests: c.overview.bot_hits,
             live_visitors: c.live_visitors,
             mode: label.to_owned(),
@@ -1337,13 +1344,13 @@ async fn render_overview(
         agent_issues.push(format!("offline (>1h): {}", offline_agents.join(", ")));
     }
     if !stale_agents.is_empty() {
-        agent_issues.push(format!("stale (>10m): {}", stale_agents.join(", ")));
+        agent_issues.push(format!("overdue (>10m): {}", stale_agents.join(", ")));
     }
     if !attention_agents.is_empty() {
         agent_issues.push(format!("check collection: {}", attention_agents.join(", ")));
     }
     if !spool_agents.is_empty() {
-        agent_issues.push(format!("spool backlog: {}", spool_agents.join(", ")));
+        agent_issues.push(format!("queued: {}", spool_agents.join(", ")));
     }
     if !mismatch_agents.is_empty() {
         agent_issues.push(format!("version mismatch: {}", mismatch_agents.join(", ")));
@@ -1373,12 +1380,16 @@ async fn render_overview(
         checks.push(HealthCheckItem {
             level: "ok".into(),
             label: "Agent reporting".into(),
-            detail: format!(
-                "{} of {} agents online on v{} with 0 spooled",
-                agents_view.len(),
-                agents_view.len(),
-                hub_version
-            ),
+            detail: {
+                let edges = raw_agents
+                    .iter()
+                    .filter(|a| derecho_core::wire::is_edge_agent(&a.agent_id, &a.version))
+                    .count();
+                format!(
+                    "Reporting agents · {} · 0 queued · Edge collectors · {edges}",
+                    raw_agents.len() - edges
+                )
+            },
         });
     }
 
@@ -1387,9 +1398,9 @@ async fn render_overview(
     let ver_str = geo_ver.map(|v| format!(" ({v})")).unwrap_or_default();
     let (ai_feeds, ai_cidrs, _ai_ts) = derecho_core::botip::dynamic_bot_ip_stats();
     let ai_suffix = if ai_feeds > 0 {
-        format!(" · AI ranges: {ai_cidrs} CIDRs ({ai_feeds} live feeds)")
+        format!(" · AI crawler IP ranges: {ai_cidrs} CIDRs ({ai_feeds} live feeds)")
     } else {
-        " · AI ranges: built-in fallback".to_string()
+        " · AI crawler IP ranges: built-in fallback".to_string()
     };
     match (geo_loaded, has_asn) {
         (true, true) => checks.push(HealthCheckItem {
@@ -1431,21 +1442,24 @@ async fn render_overview(
             level: "warn".into(),
             label: "Site coverage".into(),
             detail: format!(
-                "{sites_with_djs_installed}/{} with d.js · data-site mismatch: {}",
+                "{sites_with_djs_installed}/{} sites · d.js detected or browser data in the last 30 days · data-site mismatch: {}",
                 sites.len(),
                 misconfigured_djs_sites.join(", ")
             ),
         });
     } else if !log_only_sites.is_empty() || !quiet_sites.is_empty() {
         let mut parts = vec![format!(
-            "{sites_with_djs_installed}/{} sites have d.js",
+            "{sites_with_djs_installed}/{} sites · d.js detected or browser data in the last 30 days",
             sites.len()
         )];
         if !log_only_sites.is_empty() {
             parts.push(format!("log-only: {}", log_only_sites.join(", ")));
         }
         if !quiet_sites.is_empty() {
-            parts.push(format!("quiet: {}", quiet_sites.join(", ")));
+            parts.push(format!(
+                "no data in selected period: {}",
+                quiet_sites.join(", ")
+            ));
         }
         checks.push(HealthCheckItem {
             level: "ok".into(),
@@ -1456,7 +1470,7 @@ async fn render_overview(
         checks.push(HealthCheckItem {
             level: "ok".into(),
             label: "Site coverage".into(),
-            detail: format!("All {} sites have d.js verified and active", sites.len()),
+            detail: format!("{sites_with_djs_installed}/{} sites · d.js detected or browser data in the last 30 days", sites.len()),
         });
     }
 
@@ -1472,7 +1486,7 @@ async fn render_overview(
         checks.push(HealthCheckItem {
             level: "ok".into(),
             label: "Server errors (24h)".into(),
-            detail: "No elevated 5xx error spikes across properties".into(),
+            detail: "No elevated 5xx error spikes across sites".into(),
         });
     }
 
@@ -1483,17 +1497,17 @@ async fn render_overview(
     checks.push(HealthCheckItem {
         level: "ok".into(),
         label: "Storage".into(),
-        detail: format!(
-            "SQLite {} · {}d raw retention",
-            db_size, state.config.server.retention_days
-        ),
+        detail: match state.config.server.retention_days {
+            0 => format!("SQLite {db_size} · Event pruning disabled"),
+            days => format!("SQLite {db_size} · {days}d event retention"),
+        },
     });
 
     if ai_feeds == 0 && !agents_view.is_empty() {
         warn_count += 1;
         checks.push(HealthCheckItem {
             level: "warn".into(),
-            label: "Crawler IP checks".into(),
+            label: "AI crawler IP ranges".into(),
             detail: "No fresh provider ranges available".into(),
         });
     }
@@ -1528,10 +1542,18 @@ async fn render_overview(
         || !spool_agents.is_empty()
         || !stale_agents.is_empty()
         || !misconfigured_djs_sites.is_empty();
-    let all = comparable.len() == sites.len() && !sites.is_empty();
-    let fleet_delta = |a, b| if all { format_delta(a, b) } else { None };
+    let browser_seen = cards.iter().any(|c| c.has_browser_data);
+    let server_seen = cards.iter().any(|c| c.has_server);
+    let all = browser_seen && comparable.len() == sites.len() && !sites.is_empty();
+    let fleet_delta = |a, b| {
+        if all && a != b {
+            format_delta(a, b)
+        } else {
+            None
+        }
+    };
     let server_delta = |a, b| {
-        if servers.len() == total_sites && total_sites > 0 {
+        if a != b && server_seen && servers.len() == total_sites && total_sites > 0 {
             format_delta(a, b)
         } else {
             None
@@ -1548,6 +1570,8 @@ async fn render_overview(
         total_live,
         sites_with_js: sites_with_visits,
         total_sites,
+        server_seen,
+        browser_seen,
         total_pv,
         pv_delta: fleet_delta(total_pv, prev_pv),
         total_uv,
@@ -2057,11 +2081,11 @@ pub async fn handle_settings(
         .into_iter()
         .map(|site| {
             let probe_label = match probes.get(&site.id) {
-                Some(p) if p.installed && p.matched_site => "d.js verified".to_string(),
+                Some(p) if p.installed && p.matched_site => "d.js detected".to_string(),
                 Some(p) if p.installed => "data-site mismatch".to_string(),
-                Some(p) if p.error.is_some() => "probe error".to_string(),
-                Some(_) => "logs only".to_string(),
-                None => "unchecked".to_string(),
+                Some(p) if p.error.is_some() => "Check failed".to_string(),
+                Some(_) => "d.js not detected".to_string(),
+                None => "Not checked".to_string(),
             };
             let goals = site
                 .goals
@@ -2178,6 +2202,21 @@ struct SliceKpi {
     tooltip: String,
 }
 
+impl SliceKpi {
+    fn unavailable(&mut self, reason: &str) {
+        self.value = "—".into();
+        self.sub = reason.into();
+        self.delta = None;
+        self.val_class = "muted".into();
+    }
+    fn require(mut self, available: bool, reason: &str) -> Self {
+        if !available {
+            self.unavailable(reason);
+        }
+        self
+    }
+}
+
 struct SliceRow {
     previous: Option<i64>,
     label: String,
@@ -2212,7 +2251,9 @@ struct SliceTemplate {
     kpis: Vec<SliceKpi>,
     chart_heading: String,
     chart_label: String,
-    timeseries_empty: bool,
+    empty_reason: String,
+    expired: bool,
+    show_recent: bool,
     tables: Vec<SliceTable>,
     recent_events: Vec<RecentEvent>,
     recent_page: usize,
@@ -2322,7 +2363,7 @@ pub async fn handle_slice(
         let history = history(&conn, &report, &filter, period, &site_goals)?;
         let slice_from = report.overview.from_ts;
         let slice_to = report.overview.to_ts;
-        let ai_ref_slice = if q_slug == "ai-referrals" {
+        let ai_ref_slice = if q_slug == "ai-referrals" && !is_log_only {
             query_ai_referrals_slice(&conn, &q_site, slice_from, slice_to, 25, !is_log_only)?
         } else {
             Default::default()
@@ -2352,15 +2393,19 @@ pub async fn handle_slice(
             _ => None,
         };
         let offset = (recent_page - 1) * SLICE_PAGE_SIZE;
-        let mut recent = recent_in_window(
-            &conn,
-            &q_site,
-            kind_param,
-            SLICE_PAGE_SIZE + 1,
-            offset,
-            from_ts..=to_ts,
-            &filter,
-        )?;
+        let mut recent = if q_slug == "ai-referrals" && is_log_only {
+            Vec::new()
+        } else {
+            recent_in_window(
+                &conn,
+                &q_site,
+                kind_param,
+                SLICE_PAGE_SIZE + 1,
+                offset,
+                from_ts..=to_ts,
+                &filter,
+            )?
+        };
         let has_next = recent.len() > SLICE_PAGE_SIZE;
         recent.truncate(SLICE_PAGE_SIZE);
 
@@ -2405,7 +2450,10 @@ pub async fn handle_slice(
             _ => history.same_sources,
         })
         .map(|p| &p.overview);
-    let (slice_title, kpis, chart_heading, chart_label, tables) = match slice_slug.as_str() {
+    let expired = !history.raw;
+    let sample_note = history::session_note(is_log_only, history.raw, report.sessions.visits);
+    let (slice_title, mut kpis, chart_heading, chart_label, mut tables) = match slice_slug.as_str()
+    {
         "pageviews" => {
             let verified_pv = report.overview.hybrid_views + report.overview.js_only_views;
             let match_pct = if verified_pv > 0 {
@@ -2423,9 +2471,18 @@ pub async fn handle_slice(
                     },
                     val_class: if is_log_only { "muted" } else { "human" }.into(),
                     sub: if is_log_only {
-                        "Requires d.js".into()
+                        "Requires browser data".into()
                     } else {
-                        format!("{} per visit", report.sessions.format_pages_per_visit())
+                        if history.raw && report.sessions.visits > 0 {
+                            format!(
+                                "{} views per visit",
+                                report.sessions.format_pages_per_visit()
+                            )
+                        } else if !history.raw {
+                            "Details expired".into()
+                        } else {
+                            "—".into()
+                        }
                     },
                     delta: if is_log_only {
                         None
@@ -2435,13 +2492,17 @@ pub async fn handle_slice(
                     tooltip: String::new(),
                 },
                 SliceKpi {
-                    label: "Log + browser".into(),
+                    label: "Hybrid".into(),
                     value: report.overview.hybrid_views.to_string(),
                     val_class: String::new(),
-                    sub: "Deduplicated hybrid views".into(),
+                    sub: "Browser script + server logs".into(),
                     delta: None,
                     tooltip: String::new(),
-                },
+                }
+                .require(
+                    !is_log_only && report.readership.has_server,
+                    "Requires both sources",
+                ),
                 SliceKpi {
                     label: "Browser only".into(),
                     value: report.overview.js_only_views.to_string(),
@@ -2449,15 +2510,20 @@ pub async fn handle_slice(
                     sub: "JS beacon without server log".into(),
                     delta: None,
                     tooltip: String::new(),
-                },
+                }
+                .require(!is_log_only, "Requires browser data"),
                 SliceKpi {
                     label: "Log match rate".into(),
                     value: format!("{match_pct}%"),
                     val_class: String::new(),
                     sub: "Share of browser views matched to logs".into(),
                     delta: None,
-                    tooltip: "hybrid_views / verified_pageviews".into(),
-                },
+                    tooltip: "Hybrid divided by browser-confirmed pageviews".into(),
+                }
+                .require(
+                    verified_pv > 0 && report.readership.has_server,
+                    "Requires both sources",
+                ),
             ];
             let pages_rows = history
                 .pages
@@ -2506,7 +2572,11 @@ pub async fn handle_slice(
                 .map(|g| SliceRow {
                     previous: history.goal(&g.name),
                     label: g.name.clone(),
-                    extra: format!("{:.1}%", g.conversion_rate_pct),
+                    extra: goal_share(
+                        g.unique_visitors,
+                        report.overview.unique_visitors,
+                        g.conversion_rate_pct,
+                    ),
                     value: g.conversions.to_string(),
                     href: None,
                 })
@@ -2514,7 +2584,7 @@ pub async fn handle_slice(
             let tables = vec![
                 SliceTable {
                     title: if is_log_only {
-                        "Top requested paths".into()
+                        "Unverified paths".into()
                     } else {
                         "Top pages".into()
                     },
@@ -2546,7 +2616,7 @@ pub async fn handle_slice(
                     title: "UTM campaigns".into(),
                     col_label: "Source / Medium / Campaign".into(),
                     col_extra: String::new(),
-                    col_val: "Visits".into(),
+                    col_val: "Page requests".into(),
                     mono: true,
                     empty_msg: "No UTM campaign traffic in this window.".into(),
                     rows: camp_rows,
@@ -2571,7 +2641,7 @@ pub async fn handle_slice(
                         "Unverified requests over time"
                     }
                 } else if hours <= 168 {
-                    "Hourly verified pageviews"
+                    "Hourly pageviews"
                 } else {
                     "Pageviews over time"
                 },
@@ -2586,75 +2656,49 @@ pub async fn handle_slice(
         "visitors" => {
             let kpis = vec![
                 SliceKpi {
-                    label: "Unique visitors".into(),
-                    value: if is_log_only {
-                        "—".into()
-                    } else {
-                        report.overview.unique_visitors.to_string()
-                    },
-                    val_class: if is_log_only { "muted" } else { "human" }.into(),
-                    sub: if is_log_only {
-                        "Requires d.js".into()
-                    } else {
-                        format!("{} online now", report.live_visitors)
-                    },
-                    delta: if is_log_only {
-                        None
-                    } else {
-                        prev.and_then(|p| {
-                            format_delta(report.overview.unique_visitors, p.unique_visitors)
-                        })
-                    },
-                    tooltip: String::new(),
+                    label: "Visitors".into(),
+                    value: fmt_num(report.overview.unique_visitors),
+                    val_class: "human".into(),
+                    sub: format!("{} active in the last 5 min", report.live_visitors),
+                    delta: prev.and_then(|p| {
+                        format_delta(report.overview.unique_visitors, p.unique_visitors)
+                    }),
+                    tooltip: "Distinct browser visitor IDs per site per UTC day.".into(),
                 },
                 SliceKpi {
-                    label: "Sessions".into(),
-                    value: if is_log_only {
+                    label: "Visits".into(),
+                    value: fmt_num(report.sessions.visits),
+                    val_class: String::new(),
+                    sub: if report.sessions.visits > 0 {
+                        format!(
+                            "{} views per visit",
+                            report.sessions.format_pages_per_visit()
+                        )
+                    } else {
                         "—".into()
-                    } else {
-                        report.sessions.visits.to_string()
-                    },
-                    val_class: if is_log_only { "muted" } else { "" }.into(),
-                    sub: if is_log_only {
-                        "Requires d.js".into()
-                    } else {
-                        format!("{} pages/visit", report.sessions.format_pages_per_visit())
                     },
                     delta: None,
-                    tooltip: "30-minute inactivity session window".into(),
-                },
+                    tooltip: "Visits end after 30 minutes of inactivity.".into(),
+                }
+                .require(history.raw, "Details expired"),
                 SliceKpi {
                     label: "Bounce rate".into(),
-                    value: if is_log_only {
-                        "—".into()
-                    } else {
-                        format!("{}%", report.sessions.bounce_rate_pct)
-                    },
-                    val_class: if is_log_only { "muted" } else { "" }.into(),
-                    sub: if is_log_only {
-                        "Requires d.js".into()
-                    } else {
-                        "Single-page sessions".into()
-                    },
+                    value: format!("{}%", report.sessions.bounce_rate_pct),
+                    val_class: String::new(),
+                    sub: "Single-page visits".into(),
                     delta: None,
-                    tooltip: String::new(),
-                },
+                    tooltip: "Requires at least 10 visits.".into(),
+                }
+                .require(sample_note.is_empty(), sample_note),
                 SliceKpi {
-                    label: "Avg duration".into(),
-                    value: if is_log_only {
-                        "—".into()
-                    } else {
-                        report.sessions.format_duration()
-                    },
-                    val_class: if is_log_only { "muted" } else { "" }.into(),
-                    sub: if is_log_only {
-                        "Requires d.js".into()
-                    } else {
-                        "Time between first and last hit".into()
-                    },
+                    label: "Avg. duration".into(),
+                    value: report.sessions.format_duration(),
+                    val_class: String::new(),
+                    sub: "First to last pageview".into(),
                     delta: None,
-                    tooltip: String::new(),
-                },
+                    tooltip: DURATION_HELP.into(),
+                }
+                .require(sample_note.is_empty(), sample_note),
             ];
             let countries = report
                 .geo
@@ -2744,7 +2788,7 @@ pub async fn handle_slice(
                     title: "Countries".into(),
                     col_label: "Country".into(),
                     col_extra: String::new(),
-                    col_val: "Visits".into(),
+                    col_val: if is_log_only { "Requests" } else { "Visits" }.into(),
                     mono: false,
                     empty_msg: "No country data in this window.".into(),
                     rows: countries,
@@ -2753,7 +2797,7 @@ pub async fn handle_slice(
                     title: "Cities & regions".into(),
                     col_label: "Location".into(),
                     col_extra: String::new(),
-                    col_val: "Visits".into(),
+                    col_val: if is_log_only { "Requests" } else { "Visits" }.into(),
                     mono: false,
                     empty_msg: "No city data in this window.".into(),
                     rows: cities,
@@ -2762,7 +2806,7 @@ pub async fn handle_slice(
                     title: "Browsers".into(),
                     col_label: "Browser".into(),
                     col_extra: String::new(),
-                    col_val: "Visits".into(),
+                    col_val: if is_log_only { "Requests" } else { "Visits" }.into(),
                     mono: false,
                     empty_msg: "No browser data in this window.".into(),
                     rows: browsers,
@@ -2771,7 +2815,7 @@ pub async fn handle_slice(
                     title: "Operating systems".into(),
                     col_label: "OS".into(),
                     col_extra: String::new(),
-                    col_val: "Visits".into(),
+                    col_val: if is_log_only { "Requests" } else { "Visits" }.into(),
                     mono: false,
                     empty_msg: "No OS data in this window.".into(),
                     rows: os_devices,
@@ -2780,22 +2824,12 @@ pub async fn handle_slice(
             (
                 "Visitors",
                 kpis,
-                if is_log_only {
-                    if hours <= 168 {
-                        "Hourly log-only visitors"
-                    } else {
-                        "Log-only visitors over time"
-                    }
-                } else if hours <= 168 {
-                    "Hourly unique visitors"
+                if hours <= 168 {
+                    "Hourly visitors"
                 } else {
-                    "Unique visitors over time"
+                    "Visitors over time"
                 },
-                if is_log_only {
-                    "Log-only visitors"
-                } else {
-                    "Unique visitors"
-                },
+                "Visitors",
                 tables,
             )
         }
@@ -2813,10 +2847,10 @@ pub async fn handle_slice(
                 .unwrap_or_else(|| "—".into());
             let kpis = vec![
                 SliceKpi {
-                    label: "AI referral views".into(),
+                    label: "AI referrals".into(),
                     value: report.overview.ai_referral_views.to_string(),
                     val_class: "ai".into(),
-                    sub: "AI-attributed pageviews".into(),
+                    sub: "Pageviews from AI".into(),
                     delta: prev.and_then(|p| {
                         format_delta(report.overview.ai_referral_views, p.ai_referral_views)
                     }),
@@ -2829,15 +2863,19 @@ pub async fn handle_slice(
                     sub: "Distinct visitors from AI tools".into(),
                     delta: None,
                     tooltip: String::new(),
-                },
+                }
+                .require(history.raw, "Details expired"),
                 SliceKpi {
                     label: "Share of pageviews".into(),
                     value: format!("{share_pct:.1}%"),
                     val_class: String::new(),
                     sub: if is_log_only {
-                        format!("of {} log views", report.overview.pageviews)
+                        "Requires browser data".into()
                     } else {
-                        format!("of {} verified pageviews", report.overview.pageviews)
+                        format!(
+                            "of {} browser-confirmed pageviews",
+                            report.overview.pageviews
+                        )
                     },
                     delta: None,
                     tooltip: String::new(),
@@ -2849,7 +2887,8 @@ pub async fn handle_slice(
                     sub: format!("{} active sources", ai_ref_slice.by_engine.len()),
                     delta: None,
                     tooltip: String::new(),
-                },
+                }
+                .require(history.raw, "Details expired"),
             ];
             let engines = ai_ref_slice
                 .by_engine
@@ -2884,16 +2923,16 @@ pub async fn handle_slice(
                     col_extra: String::new(),
                     col_val: "Views".into(),
                     mono: false,
-                    empty_msg: "No AI referral visits in this window yet.".into(),
+                    empty_msg: "No AI referrals in this window yet.".into(),
                     rows: engines,
                 },
                 SliceTable {
-                    title: "Top landing pages from AI".into(),
+                    title: "Top AI-referred pages".into(),
                     col_label: "Path".into(),
                     col_extra: String::new(),
                     col_val: "Views".into(),
                     mono: true,
-                    empty_msg: "No AI-referred landing pages yet.".into(),
+                    empty_msg: "No AI-referred pages yet.".into(),
                     rows: pages,
                 },
             ];
@@ -2930,10 +2969,14 @@ pub async fn handle_slice(
                     tooltip: String::new(),
                 },
                 SliceKpi {
-                    label: "Signed or address checked".into(),
+                    label: "Signed or IP matched".into(),
                     value: verified_hits.to_string(),
                     val_class: String::new(),
-                    sub: format!("{verified_pct}% signed or IP verified"),
+                    sub: if total_hits > 0 {
+                        format!("{verified_pct}% of AI requests")
+                    } else {
+                        "—".into()
+                    },
                     delta: None,
                     tooltip: String::new(),
                 },
@@ -2946,7 +2989,7 @@ pub async fn handle_slice(
                     tooltip: String::new(),
                 },
                 SliceKpi {
-                    label: "Active AI agents".into(),
+                    label: "Active AI bots".into(),
                     value: report.readership.active_agents.to_string(),
                     val_class: String::new(),
                     sub: "Assistants and crawlers".into(),
@@ -2957,8 +3000,9 @@ pub async fn handle_slice(
             let crawlers = report
                 .ai_crawlers
                 .iter()
+                .filter(|c| c.hits > 0)
                 .map(|c| {
-                    let badge = c.evidence_label().to_string();
+                    let badge = c.evidence_label().replace("IP Verified", "IP matched");
                     SliceRow {
                         previous: None,
                         label: c.bot_name.clone(),
@@ -2986,15 +3030,15 @@ pub async fn handle_slice(
             let tables = vec![
                 SliceTable {
                     title: "AI requests".into(),
-                    col_label: "Agent".into(),
+                    col_label: "Bot".into(),
                     col_extra: "Evidence".into(),
                     col_val: "Hits".into(),
                     mono: true,
-                    empty_msg: "No AI crawler activity in this window.".into(),
+                    empty_msg: "No AI requests in this window.".into(),
                     rows: crawlers,
                 },
                 SliceTable {
-                    title: "Pages fetched by AI".into(),
+                    title: "Paths requested by AI".into(),
                     col_label: "Path".into(),
                     col_extra: String::new(),
                     col_val: "Hits".into(),
@@ -3019,10 +3063,10 @@ pub async fn handle_slice(
             let server_requests = report.overview.server_requests();
             let kpis = vec![
                 SliceKpi {
-                    label: "Requests".into(),
+                    label: "Other requests".into(),
                     value: server_requests.to_string(),
                     val_class: String::new(),
-                    sub: "Unverified + automated server hits".into(),
+                    sub: "Unverified requests + bot requests".into(),
                     delta: prev.and_then(|p| format_delta(server_requests, p.server_requests())),
                     tooltip: String::new(),
                 },
@@ -3035,7 +3079,7 @@ pub async fn handle_slice(
                     tooltip: String::new(),
                 },
                 SliceKpi {
-                    label: "Automated / bots".into(),
+                    label: "Bot requests".into(),
                     value: report.overview.bot_hits.to_string(),
                     val_class: String::new(),
                     sub: "Known bots, scanners & datacenters".into(),
@@ -3046,10 +3090,12 @@ pub async fn handle_slice(
                     label: "4xx / 5xx errors".into(),
                     value: format!("{} / {}", req_slice.errors_4xx, req_slice.errors_5xx),
                     val_class: String::new(),
-                    sub: "Server-log error responses".into(),
+                    sub: "Non-AI log and pixel responses, including errors outside Other requests"
+                        .into(),
                     delta: None,
                     tooltip: String::new(),
-                },
+                }
+                .require(history.raw, "Details expired"),
             ];
             let statuses = req_slice
                 .status_buckets
@@ -3086,7 +3132,7 @@ pub async fn handle_slice(
                 .collect();
             let tables = vec![
                 SliceTable {
-                    title: "Top requested paths".into(),
+                    title: "Top non-AI requested paths".into(),
                     col_label: "Path".into(),
                     col_extra: String::new(),
                     col_val: "Requests".into(),
@@ -3095,16 +3141,16 @@ pub async fn handle_slice(
                     rows: paths,
                 },
                 SliceTable {
-                    title: "Automated & bot agents".into(),
-                    col_label: "Agent".into(),
+                    title: "Bots".into(),
+                    col_label: "Bot".into(),
                     col_extra: String::new(),
                     col_val: "Hits".into(),
                     mono: true,
-                    empty_msg: "No automated bot hits in this window.".into(),
+                    empty_msg: "No bot requests in this window.".into(),
                     rows: bots,
                 },
                 SliceTable {
-                    title: "HTTP status breakdown".into(),
+                    title: "Non-AI log & pixel responses".into(),
                     col_label: "Status".into(),
                     col_extra: String::new(),
                     col_val: "Requests".into(),
@@ -3114,19 +3160,46 @@ pub async fn handle_slice(
                 },
             ];
             (
-                "Requests",
+                "Other requests",
                 kpis,
                 if hours <= 168 {
-                    "Hourly requests"
+                    "Hourly other requests"
                 } else {
-                    "Requests over time"
+                    "Other requests over time"
                 },
-                "Requests",
+                "Other requests",
                 tables,
             )
         }
     };
 
+    let no_source = match slice_slug.as_str() {
+        "ai-referrals" | "visitors" if is_log_only => Some("Requires browser data"),
+        "ai-crawlers" | "requests" if !report.readership.has_server => Some("Requires server data"),
+        _ => None,
+    };
+    if let Some(reason) = no_source {
+        for kpi in &mut kpis {
+            kpi.unavailable(reason);
+        }
+    }
+    if no_source.is_some() && slice_slug != "visitors" {
+        tables.clear();
+    }
+    if expired && slice_slug == "pageviews" {
+        tables.retain(|b| b.col_label != "Goal");
+    }
+    if expired {
+        for block in &mut tables {
+            let rollup = (slice_slug == "pageviews"
+                && (block.col_label != "Referrer" || is_log_only))
+                || (slice_slug == "visitors" && is_log_only)
+                || (slice_slug == "ai-crawlers" && block.col_label != "Path");
+            if !rollup && block.rows.is_empty() {
+                block.empty_msg = "Details expired".into();
+            }
+        }
+    }
     let timeseries_empty = match slice_slug.as_str() {
         "visitors" => is_log_only || !history.raw || report.overview.unique_visitors == 0,
         "ai-crawlers" => report.overview.ai_crawler_hits == 0,
@@ -3145,7 +3218,6 @@ pub async fn handle_slice(
     let tmpl = SliceTemplate {
         attention,
         chart: history.chart,
-        metric,
         period,
         site_id,
         sites: state.catalog.site_ids(),
@@ -3156,7 +3228,21 @@ pub async fn handle_slice(
         kpis,
         chart_heading: chart_heading.to_string(),
         chart_label: chart_label.to_string(),
-        timeseries_empty,
+        expired,
+        show_recent: no_source.is_none(),
+        empty_reason: if let Some(reason) = no_source {
+            reason.into()
+        } else if expired && metric == "visitors" {
+            "Details expired".into()
+        } else if timeseries_empty {
+            format!(
+                "No {} in this period.",
+                chart_label.to_lowercase().replace("ai ", "AI ")
+            )
+        } else {
+            String::new()
+        },
+        metric,
         tables,
         recent_events,
         recent_page,
@@ -3169,9 +3255,173 @@ pub async fn handle_slice(
     }
 }
 
+fn goal_share(converted: i64, visitors: i64, rate: f64) -> String {
+    let unit = if converted == 1 {
+        "visitor"
+    } else {
+        "visitors"
+    };
+    if visitors == 0 {
+        return format!("{converted} {unit} · —");
+    }
+    format!("{converted} {unit} · {rate:.1}% of visitors")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_details_follow_the_event_source_and_evidence() {
+        #[derive(Template)]
+        #[template(path = "events.html")]
+        struct Feed {
+            recent_events: Vec<RecentEvent>,
+        }
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        derecho_core::storage::migrations::apply_migrations(&db).unwrap();
+        db.execute_batch("
+            INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,ai_referral,city,country,bytes) VALUES
+              ('example',5,zeroblob(16),'/plans',200,'human','js','ChatGPT','Chicago','US',0),
+              ('example',4,zeroblob(16),'/',200,'human','hybrid',NULL,NULL,NULL,0),
+              ('example',3,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,14541),
+              ('example',2,zeroblob(16),'/',200,'ai_crawler','server',NULL,NULL,NULL,0),
+              ('example',1,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,0);
+            UPDATE raw_events SET address_check='out_of_range',signature='invalid' WHERE ts=1;
+        ").unwrap();
+        let recent_events = recent_in_window(
+            &db,
+            "example",
+            Some("all"),
+            20,
+            0,
+            1..=5,
+            &ReportFilter::default(),
+        )
+        .unwrap();
+        let html = Feed { recent_events }.render().unwrap();
+        assert_eq!(html.matches("name=\"recent-event\"").count(), 5);
+        let details: Vec<_> = html
+            .split("<dl>")
+            .skip(1)
+            .map(|s| s.split_once("</dl>").unwrap().0)
+            .collect();
+        assert!(details[0].contains("ChatGPT") && details[0].contains("Chicago, US"));
+        assert!(!details[0].contains("Direct") && !details[0].contains("HTTP"));
+        assert!(!details[0].contains("/plans"));
+        assert!(details[1].contains("Direct") && details[1].contains("<dd>200</dd>"));
+        for row in &details[..2] {
+            for field in [
+                "Traffic",
+                "Client",
+                "Classified by",
+                "IP check",
+                "Signature",
+                "data-bytes",
+            ] {
+                assert!(!row.contains(field), "{field}");
+            }
+        }
+        assert!(details[2].contains("Classified by") && details[2].contains("14541"));
+        assert!(!details[2].contains("IP check") && !details[2].contains("Signature"));
+        assert!(details[3].contains("IP check") && details[3].contains("Signature"));
+        assert!(details[4].contains("IP mismatch") && details[4].contains("Invalid"));
+        assert!(details.iter().all(|row| row.contains("data-exact")));
+    }
+
+    #[test]
+    fn dashboard_units_and_verification_denominator() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        derecho_core::storage::migrations::apply_migrations(&db).unwrap();
+        db.execute_batch("
+            INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,event_name) VALUES
+              ('example',3601,zeroblob(16),'/',200,'human','hybrid',NULL),
+              ('example',3602,zeroblob(16),'/plans',200,'human','js',NULL),
+              ('example',3603,zeroblob(16),'/plans',200,'human','js','click');
+            INSERT INTO sessions(site_id,visitor_hash,started_ts,last_ts,entry_path,exit_path,pageviews)
+              VALUES('example',zeroblob(16),3601,3602,'/','/plans',2);
+            INSERT INTO stats_hourly(site_id,hour_ts,path,pageviews,hybrid_views,js_only_views)
+              VALUES('example',3600,'/',1,1,0),('example',3600,'/plans',1,0,1);
+            INSERT INTO stats_ai_crawlers_hourly(site_id,hour_ts,bot_name,status_class,signed_hits,impersonated_hits)
+              VALUES('example',3600,'GPTBot',200,80,20);
+        ").unwrap();
+        let filter = ReportFilter {
+            verified_only: true,
+            ..Default::default()
+        };
+        let report = query_calendar_report(&db, "example", 3600, 7199, 10, &filter, &[]).unwrap();
+        assert_eq!(report.overview.unique_visitors, 1);
+        assert_eq!(report.sessions.visits, 1);
+        assert_eq!(report.overview.pageviews, 2);
+        assert_eq!(report.overview.ai_crawler_hits, 80);
+        let period = Period::new(7200, 1, None, false);
+        let history = history(&db, &report, &filter, period, &[]).unwrap();
+        assert_eq!(history.feed.visits, 3);
+        assert_eq!(history.feed.all, 3);
+        let events =
+            recent_in_window(&db, "example", Some("visits"), 20, 0, 3600..=7199, &filter).unwrap();
+        let dashboard = DashboardTemplate {
+            report,
+            history,
+            filter,
+            period,
+            hours: 1,
+            site_id: "example".into(),
+            sites: vec!["example".into()],
+            attention: false,
+            is_log_only: false,
+            activity_filter: "visits".into(),
+            recent_page: 1,
+            recent_has_next: false,
+            active_filters: vec![],
+            pv_delta: None,
+            uv_delta: None,
+            ai_ref_delta: None,
+            ai_crawl_delta: None,
+            server_requests: 0,
+            unverified_requests: 0,
+            automated_requests: 0,
+            req_delta: None,
+            has_auth: false,
+            is_zero_data: false,
+            tracking_snippet: String::new(),
+            recent_events: events,
+            now: 7200,
+        };
+        assert_eq!(dashboard.proof_summary(), "100% Signed · 80 AI requests");
+        assert_eq!(dashboard.report.readership.impersonated, 20);
+        let html = dashboard.render().unwrap();
+        for text in [
+            "Browser events <b>3",
+            "<b>1</b> visit",
+            "Insufficient data",
+            "Impersonated</span>",
+            "kind-dot human",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+        assert!(!html.contains("0 logs only"));
+    }
+
+    #[test]
+    fn missing_expired_sparse_and_measured_zero_are_distinct() {
+        let mut report = SiteReport::default();
+        let mut history = History::default();
+        assert_eq!(
+            history.duration_note(&report, &true),
+            "Requires browser data"
+        );
+        assert_eq!(history.duration_note(&report, &false), "Details expired");
+        history.raw = true;
+        report.sessions.visits = 9;
+        assert_eq!(history.duration_note(&report, &false), "Insufficient data");
+        report.sessions.visits = 10;
+        report.sessions.bounces = 10;
+        assert!(history.duration_available(&report));
+        assert_eq!(report.sessions.format_duration(), "0s");
+        assert_eq!(goal_share(1, 10, 10.0), "1 visitor · 10.0% of visitors");
+        assert_eq!(goal_share(0, 0, 0.0), "0 visitors · —");
+    }
 
     #[test]
     fn site_contact_uses_worst_heartbeat_and_exempts_edge() {

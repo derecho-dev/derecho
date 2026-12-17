@@ -88,7 +88,7 @@
       <div class="kpi-strip kpi-strip-4">
         {% for k in kpis %}
         <div class="kpi" {% if !k.tooltip.is_empty() %}title="{{ k.tooltip }}"{% endif %}>
-          <div class="kpi-label">{{ k.label }}{% if let Some(d) = k.delta %} <span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}</div>
+          <div class="kpi-label">{{ k.label }}{% if let Some(d) = k.delta %}{% if d != "0" %} <span class="delta {% if d.starts_with('+') %}delta-up{% else if d.starts_with('-') %}delta-down{% endif %}">{{ d }}</span>{% endif %}{% endif %}</div>
           <div class="kpi-val {{ k.val_class }}">{{ k.value }}</div>
           <div class="kpi-sub">{{ k.sub }}</div>
         </div>
@@ -99,11 +99,10 @@
         <div class="section-head">
           <h2>{{ chart_heading }}</h2>
           <span id="plot-title" hidden></span>
-          {% if !timeseries_empty %}<label id="compare-control"><input id="compare" type="checkbox" checked> Previous</label>{% endif %}
-          <span hidden><select id="overlay"><option value="">None</option></select></span>
+          {% if empty_reason.is_empty() %}<label id="compare-control"><input id="compare" type="checkbox" checked> Previous</label>{% endif %}
         </div>
-        {% if timeseries_empty %}
-        <p class="empty">No {{ slice_title }} recorded in this time window yet.</p>
+        {% if !empty_reason.is_empty() %}
+        <p class="empty">{{ empty_reason }}</p>
         {% else %}
         <div class="chart-wrap">
           <canvas id="ts-chart" data-plot="{{ chart }}" data-metric-start="{{ metric }}" tabindex="0" role="img" aria-label="{{ chart_label }} over time chart. Use left and right arrow keys to inspect buckets." data-primary-label="{{ chart_label }}"></canvas>
@@ -114,6 +113,7 @@
       </div>
     </section>
 
+    {% if expired %}<p class="muted">Details expired · Event and visit breakdowns cover retained data only.</p>{% endif %}
     <div class="grid-2">
       {% for block in tables %}
       <section class="block instrument">
@@ -127,8 +127,8 @@
             <span {% if block.mono %}class="mono"{% endif %}>
             {% if let Some(href) = row.href %}<a href="{{ href }}{{ period.suffix() }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}
             </span>
-            <span class="amount"><b>{{ row.value }}</b> {% if block.col_label == "Goal" %}conversions{% else if block.col_val == "Hits" || block.col_val == "Requests" %}req{% else %}{{ block.col_val|lower }}{% endif %}</span>
-            <small class="expanded">{{ block.col_label }}{% if !block.col_extra.is_empty() && !row.extra.is_empty() %} · {{ block.col_extra }} {{ row.extra }}{% endif %}</small>
+            <span class="amount"><b>{{ row.value }}</b> {% if block.col_label == "Goal" %}conversion{% if row.value != "1" %}s{% endif %}{% else if block.col_val == "Hits" || block.col_val == "Requests" %}req{% else %}{{ block.col_val|lower }}{% endif %}</span>
+            {% if block.col_label == "Goal" %}<small class="goal-share">{{ row.extra }}</small>{% else %}<small class="expanded">{{ block.col_label }}{% if !block.col_extra.is_empty() && !row.extra.is_empty() %} · {{ block.col_extra }} {{ row.extra }}{% endif %}</small>{% endif %}
           </div>
           {% endfor %}
         </div>
@@ -136,12 +136,12 @@
       {% endfor %}
     </div>
 
-    <section class="block" id="recent">
+    {% if show_recent %}<section class="block" id="recent">
       <div class="section-head">
-        <h2 class="panel-title">Recent {{ slice_title }}</h2>
+        <h2 class="panel-title">Recent matching events</h2>
       </div>
       {% if recent_events.is_empty() %}
-      <p class="empty">No matching recent events recorded yet.</p>
+      <p class="empty">{% if expired %}No matching retained events.{% else %}No matching events in this period.{% endif %}</p>
       {% else %}
       {% include "events.html" %}
       {% if recent_page > 1 || recent_has_next %}
@@ -160,7 +160,7 @@
       </div>
       {% endif %}
       {% endif %}
-    </section>
+    </section>{% endif %}
   </main>
 
   <footer class="app-footer">

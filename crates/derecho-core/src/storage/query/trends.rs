@@ -204,8 +204,90 @@ pub fn buckets(
     Ok(out)
 }
 
-/// Middle half of eight earlier matching UTC weekday/time slots. Never learn
-/// from the selected interval, or assume an unseen week had zero traffic.
+pub type WeeklyBands = BTreeMap<&'static str, Vec<Option<[i64; 2]>>>;
+
+/// Compute the middle half of matching weekday slots for each possible stack.
+/// Sum within each week first: independently computed quartiles are not additive.
+pub fn weekly_bands(
+    db: &Connection,
+    site: &str,
+    from: i64,
+    to: i64,
+    step: i64,
+) -> rusqlite::Result<WeeklyBands> {
+    let mut bands = WeeklyBands::new();
+    if step < 3600 || WEEK % step != 0 || to < from || to - from >= 366 * 86400 {
+        return Ok(bands);
+    }
+    let start = from - 8 * WEEK;
+    let mut history = BTreeMap::new();
+    let mut stmt = db.prepare(
+        "SELECT slot, SUM(views), SUM(referrals), SUM(ai) FROM (
+          SELECT (hour_ts-?2)/?3 AS slot, SUM(hybrid_views+js_only_views) AS views,
+                 SUM(verified_ai_referrals) AS referrals, NULL AS ai
+          FROM stats_hourly WHERE site_id=?1 AND hour_ts>=?2 AND hour_ts<?4 GROUP BY 1
+          UNION ALL
+          SELECT (hour_ts-?2)/?3, NULL, NULL, SUM(signed_hits+address_verified_hits+declared_hits)
+          FROM stats_ai_crawlers_hourly WHERE site_id=?1 AND hour_ts>=?2 AND hour_ts<?4 GROUP BY 1
+        ) GROUP BY slot",
+    )?;
+    let mut rows = stmt.query(params![site, start, step, from])?;
+    while let Some(row) = rows.next()? {
+        let views: Option<i64> = row.get(1)?;
+        let referrals = views
+            .zip(row.get::<_, Option<i64>>(2)?)
+            .map(|(v, r)| r.min(v));
+        let other = views.zip(referrals).map(|(v, r)| v - r);
+        history.insert(row.get::<_, i64>(0)?, [other, referrals, row.get(3)?]);
+    }
+    let period = WEEK / step;
+    let buckets = (to - from) / step + 1;
+    // Keys follow chart stack order. Unseen weeks are not zero samples.
+    for (mask, key) in [
+        "other",
+        "referrals",
+        "other+referrals",
+        "ai",
+        "other+ai",
+        "referrals+ai",
+        "other+referrals+ai",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut band = Vec::new();
+        for i in 0..buckets.min(period) {
+            let mut values: Vec<i64> = (0..8)
+                .filter_map(|w| history.get(&(i + w * period)))
+                .filter_map(|parts| {
+                    parts
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| (mask + 1) & (1 << idx) != 0)
+                        .map(|(_, v)| *v)
+                        .sum::<Option<i64>>()
+                })
+                .collect();
+            values.sort_unstable();
+            let n = values.len();
+            band.push(
+                (values.iter().filter(|&&x| x > 0).count() >= 4)
+                    .then(|| [values[n / 4], values[n - 1 - n / 4]]),
+            );
+        }
+        if band.iter().any(Option::is_some) {
+            for i in period..buckets {
+                band.push(band[(i % period) as usize]);
+            }
+            if buckets * step > to - from + 1 {
+                band[buckets as usize - 1] = None;
+            }
+            bands.insert(*key, band);
+        }
+    }
+    Ok(bands)
+}
+
 pub fn weekly_band(
     db: &Connection,
     site: &str,
@@ -216,32 +298,9 @@ pub fn weekly_band(
     if step < 3600 || WEEK % step != 0 || to < from || to - from >= 366 * 86400 {
         return Ok(vec![]);
     }
-    let start = from - 8 * WEEK;
-    let mut history = BTreeMap::new();
-    let mut stmt = db.prepare(
-        "SELECT (hour_ts-?2)/?3, SUM(hybrid_views+js_only_views)
-        FROM stats_hourly WHERE site_id=?1 AND hour_ts>=?2 AND hour_ts<?4 GROUP BY 1",
-    )?;
-    let mut rows = stmt.query(params![site, start, step, from])?;
-    while let Some(row) = rows.next()? {
-        history.insert(row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
-    }
-    let period = WEEK / step;
-    let mut out = Vec::new();
-    for i in 0..=(to - from) / step {
-        let mut values: Vec<_> = (0..8)
-            .filter_map(|w| history.get(&(i % period + w * period)).copied())
-            .collect();
-        values.sort_unstable();
-        let n = values.len();
-        out.push(
-            (n >= 4
-                && values.iter().filter(|&&x| x > 0).count() >= 4
-                && (i + 1) * step <= to - from + 1)
-                .then(|| [values[n / 4], values[n - 1 - n / 4]]),
-        );
-    }
-    Ok(out)
+    Ok(weekly_bands(db, site, from, to, step)?
+        .remove("other+referrals")
+        .unwrap_or_else(|| vec![None; ((to - from) / step + 1) as usize]))
 }
 
 #[derive(Debug)]
@@ -434,6 +493,42 @@ mod tests {
             vec![None]
         );
     }
+    #[test]
+    fn chart_bands_require_rows_for_each_selected_source() {
+        let db = db();
+        let start = 10 * WEEK;
+        for i in 1..=4 {
+            insert(&db, start - i * WEEK, "/", 90 + i * 10);
+            db.execute("INSERT INTO stats_ai_crawlers_hourly(site_id,hour_ts,bot_name,status_class,declared_hits) VALUES('test',?1,'bot',2,10)",params![start-(i+4)*WEEK]).unwrap();
+        }
+        let b = weekly_bands(&db, "test", start, start + 3599, 3600).unwrap();
+        assert_eq!(b["other+referrals"][0], Some([110, 120]));
+        assert_eq!(b["ai"][0], Some([10, 10]));
+        assert!(!b.contains_key("other+referrals+ai"));
+    }
+
+    #[test]
+    fn chart_bands_sum_each_week_before_ranking_and_exclude_impersonations() {
+        let db = db();
+        let start = 10 * WEEK;
+        for i in 1..=4 {
+            let h = start - i * WEEK;
+            insert(&db, h, "/", i * 10);
+            db.execute(
+                "UPDATE stats_hourly SET verified_ai_referrals=?1 WHERE hour_ts=?2",
+                params![i, h],
+            )
+            .unwrap();
+            db.execute("INSERT INTO stats_ai_crawlers_hourly(site_id,hour_ts,bot_name,status_class,declared_hits,impersonated_hits) VALUES('test',?1,'bot',2,?2,99)",params![h,50-i*10]).unwrap();
+        }
+        let b = weekly_bands(&db, "test", start, start + 3599, 3600).unwrap();
+        assert_eq!(b["other+referrals+ai"][0], Some([50, 50]));
+        assert_eq!(b["other+referrals"][0], Some([20, 30]));
+        assert_eq!(b["ai"][0], Some([20, 30]));
+        assert_eq!(b["other"][0], Some([18, 27]));
+        assert_eq!(b["referrals+ai"][0], Some([23, 32]));
+    }
+
     #[test]
     fn ranking_includes_losses_outside_top_list_and_no_invented_prior() {
         let db = db();

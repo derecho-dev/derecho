@@ -6,9 +6,10 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
+use derecho_core::catalog::CatalogError;
 use derecho_core::storage::query::{
-    ReportFilter, query_agents, query_fleet_summary, query_goals, query_recent_events_filtered,
-    query_site_report_filtered,
+    FunnelConfig, FunnelStepConfig, ReportFilter, merge_funnel_configs, query_agents,
+    query_fleet_summary, query_goals, query_recent_events_filtered, query_site_report_filtered,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +42,179 @@ fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
         }
     }))
     .into_response()
+}
+
+fn toml_funnels(state: &AppState, site: &str) -> Vec<FunnelConfig> {
+    state
+        .config
+        .sites
+        .iter()
+        .find(|s| s.id == site)
+        .into_iter()
+        .flat_map(|s| &s.funnels)
+        .filter_map(|f| f.to_query_config())
+        .collect()
+}
+
+fn required_text<'a>(args: &'a Value, key: &str) -> Result<&'a str, CatalogError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CatalogError::Validation(format!("expected non-empty string '{key}'")))
+}
+
+fn optional_text<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, CatalogError> {
+    args.get(key)
+        .map(|v| {
+            v.as_str()
+                .map(str::trim)
+                .ok_or_else(|| CatalogError::Validation(format!("expected string '{key}'")))
+        })
+        .transpose()
+        .map(|v| v.filter(|s| !s.is_empty()))
+}
+
+fn integer(args: &Value, key: &str, default: Option<i64>) -> Result<i64, CatalogError> {
+    match args.get(key) {
+        Some(v) => v.as_i64(),
+        None => default,
+    }
+    .ok_or_else(|| CatalogError::Validation(format!("expected integer '{key}'")))
+}
+
+fn funnel_steps(args: &Value) -> Result<Vec<FunnelStepConfig>, CatalogError> {
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .filter(|v| (2..=5).contains(&v.len()))
+        .ok_or_else(|| CatalogError::Validation("expected 2 to 5 funnel steps".into()))?;
+    steps
+        .iter()
+        .map(|step| {
+            let kind = required_text(step, "kind")?;
+            if !matches!(kind, "page" | "event") {
+                return Err(CatalogError::Validation(
+                    "step kind must be page or event".into(),
+                ));
+            }
+            let target = required_text(step, "target")?;
+            Ok(FunnelStepConfig {
+                label: optional_text(step, "label")?.unwrap_or(target).into(),
+                kind: kind.into(),
+                target: target.into(),
+            })
+        })
+        .collect()
+}
+
+// Run on the blocking pool. Resolve goals from the merged catalog just like get_report.
+fn site_tool(state: &AppState, tool: &str, args: &Value) -> Result<Value, CatalogError> {
+    let site = required_text(args, "site")?;
+    if !state.catalog.has_site(site) {
+        return Err(CatalogError::NotFound(format!(
+            "site '{site}' does not exist"
+        )));
+    }
+    let now = Utc::now().timestamp();
+    match tool {
+        "list_goals" => {
+            let managed = state
+                .catalog
+                .sites()
+                .into_iter()
+                .find(|s| s.id == site)
+                .ok_or_else(|| CatalogError::NotFound(format!("site '{site}' does not exist")))?;
+            Ok(json!({"site": site, "goals": managed.goals}))
+        }
+        "list_funnels" => {
+            let toml = toml_funnels(state, site);
+            let funnels = merge_funnel_configs(&toml, state.store.list_site_funnels(site)?);
+            Ok(json!({"site":site, "funnels":funnels}))
+        }
+        "upsert_funnel" | "delete_funnel" => {
+            let name = required_text(args, "name")?;
+            if toml_funnels(state, site)
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(name))
+            {
+                return Err(CatalogError::Conflict(format!(
+                    "funnel '{name}' is managed by server.toml"
+                )));
+            }
+            if tool == "delete_funnel" {
+                if !state.catalog.with_site_write(site, |store| {
+                    store.delete_site_funnel(site, name).map_err(Into::into)
+                })? {
+                    return Err(CatalogError::NotFound(format!("funnel '{name}' not found")));
+                }
+                return Ok(json!({"site":site,"deleted_funnel":name}));
+            }
+            let steps = funnel_steps(args)?;
+            state.catalog.with_site_write(site, |store| {
+                if store
+                    .list_site_funnels(site)?
+                    .iter()
+                    .any(|f| f.name != name && f.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(CatalogError::Conflict(format!(
+                        "funnel '{name}' already exists with different capitalization"
+                    )));
+                }
+                store.upsert_site_funnel(site, name, &steps)?;
+                Ok(())
+            })?;
+            Ok(json!({"site":site,"name":name,"steps":steps}))
+        }
+        "list_annotations" => {
+            let hours = integer(args, "hours", Some(720))?.clamp(1, 24 * 365);
+            let annotations = state
+                .store
+                .list_annotations(site, now - hours * 3600, now)?;
+            Ok(json!({"site":site,"hours":hours,"annotations":annotations}))
+        }
+        "annotate_site" => {
+            let label = required_text(args, "label")?;
+            if label.chars().count() > 120 {
+                return Err(CatalogError::Validation(
+                    "label exceeds 120 characters".into(),
+                ));
+            }
+            let kind = if args.get("kind").is_some() {
+                required_text(args, "kind")?
+            } else {
+                "deploy"
+            };
+            if !matches!(kind, "deploy" | "post" | "campaign" | "note") {
+                return Err(CatalogError::Validation(
+                    "kind must be deploy, post, campaign or note".into(),
+                ));
+            }
+            let note = optional_text(args, "note")?;
+            if note.is_some_and(|n| n.chars().count() > 300) {
+                return Err(CatalogError::Validation(
+                    "note exceeds 300 characters".into(),
+                ));
+            }
+            let ts = integer(args, "ts", Some(now))?;
+            let id = state.catalog.with_site_write(site, |store| {
+                store
+                    .add_annotation(site, ts, label, kind, note)
+                    .map_err(Into::into)
+            })?;
+            Ok(json!({"id":id,"site":site,"ts":ts,"label":label,"kind":kind,"note":note}))
+        }
+        "delete_annotation" => {
+            let id = integer(args, "id", None)?;
+            if !state.catalog.with_site_write(site, |store| {
+                store.delete_annotation(site, id).map_err(Into::into)
+            })? {
+                return Err(CatalogError::NotFound(format!("annotation {id} not found")));
+            }
+            Ok(json!({"deleted":id}))
+        }
+        _ => unreachable!(),
+    }
 }
 
 pub async fn handle_mcp(
@@ -151,7 +325,7 @@ pub async fn handle_mcp(
                     },
                     {
                         "name": "delete_site",
-                        "description": "Delete a SQLite-managed site configuration (preserves historical stats; rejects server.toml-owned sites).",
+                        "description": "Delete a SQLite-managed site, goals and funnels. Keeps historical stats and annotations. Rejects server.toml-owned sites.",
                         "inputSchema": {
                             "type": "object",
                             "required": ["id"],
@@ -185,6 +359,69 @@ pub async fn handle_mcp(
                                 "name": { "type": "string" }
                             }
                         }
+                    },
+                    {
+                        "name": "list_goals",
+                        "description": "List effective goals from server.toml and SQLite, with ownership.",
+                        "inputSchema": {"type":"object", "required":["site"], "properties":{"site":{"type":"string"}}}
+                    },
+                    {
+                        "name": "list_funnels",
+                        "description": "List ordered funnels from server.toml and SQLite.",
+                        "inputSchema": {"type":"object", "required":["site"], "properties":{"site":{"type":"string"}}}
+                    },
+                    {
+                        "name": "upsert_funnel",
+                        "description": "Create or replace a SQLite funnel. Step labels default to targets. server.toml funnels are read-only.",
+                        "inputSchema": {
+                            "type": "object", "required": ["site", "name", "steps"],
+                            "properties": {
+                                "site": {"type":"string"}, "name": {"type":"string"},
+                                "steps": {
+                                    "type": "array", "minItems": 2, "maxItems": 5,
+                                    "items": {
+                                        "type": "object", "required": ["kind", "target"],
+                                        "properties": {
+                                            "label": {"type":"string"},
+                                            "kind": {"type":"string", "enum":["page","event"]},
+                                            "target": {"type":"string", "minLength":1}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "delete_funnel",
+                        "description": "Delete a SQLite-managed funnel by name.",
+                        "inputSchema": {"type":"object", "required":["site","name"],
+                            "properties":{"site":{"type":"string"}, "name":{"type":"string"}}}
+                    },
+                    {
+                        "name": "list_annotations",
+                        "description": "List timeline annotations through now. Hours are clamped to 1–8760.",
+                        "inputSchema": {"type":"object", "required":["site"],
+                            "properties":{"site":{"type":"string"}, "hours":{"type":"integer","default":720}}}
+                    },
+                    {
+                        "name": "annotate_site",
+                        "description": "Add a timeline annotation. Unix timestamp defaults to now.",
+                        "inputSchema": {
+                            "type": "object", "required": ["site","label"],
+                            "properties": {
+                                "site": {"type":"string"},
+                                "label": {"type":"string", "minLength":1, "maxLength":120},
+                                "kind": {"type":"string", "enum":["deploy","post","campaign","note"], "default":"deploy"},
+                                "note": {"type":"string", "maxLength":300},
+                                "ts": {"type":"integer", "description":"Unix seconds"}
+                            }
+                        }
+                    },
+                    {
+                        "name": "delete_annotation",
+                        "description": "Delete a timeline annotation by site and numeric ID.",
+                        "inputSchema": {"type":"object", "required":["site","id"],
+                            "properties":{"site":{"type":"string"}, "id":{"type":"integer"}}}
                     },
                     {
                         "name": "list_webhooks",
@@ -336,6 +573,24 @@ pub async fn handle_mcp(
                             id,
                             json!({ "content": [{ "type": "text", "text": json!({ "deleted": sid_out }).to_string() }] }),
                         ),
+                        Ok(Err(e)) => rpc_err(id, -32602, e.to_string()),
+                        Err(e) => rpc_err(id, -32603, e.to_string()),
+                    };
+                }
+                "list_goals" | "list_funnels" | "upsert_funnel" | "delete_funnel"
+                | "list_annotations" | "annotate_site" | "delete_annotation" => {
+                    return match tokio::task::spawn_blocking(move || {
+                        site_tool(&state, &name, &args)
+                    })
+                    .await
+                    {
+                        Ok(Ok(value)) => rpc_ok(
+                            id,
+                            json!({"content":[{"type":"text","text":value.to_string()}]}),
+                        ),
+                        Ok(Err(e @ (CatalogError::Storage(_) | CatalogError::Sqlite(_)))) => {
+                            rpc_err(id, -32603, e.to_string())
+                        }
                         Ok(Err(e)) => rpc_err(id, -32602, e.to_string()),
                         Err(e) => rpc_err(id, -32603, e.to_string()),
                     };
@@ -615,24 +870,10 @@ pub async fn handle_mcp(
                                 report.overview.unique_visitors,
                             )?;
                         }
-                        let toml_funnels: Vec<derecho_core::storage::query::FunnelConfig> = state
-                            .config
-                            .sites
-                            .iter()
-                            .find(|s| s.id == site)
-                            .map(|s| {
-                                s.funnels
-                                    .iter()
-                                    .filter_map(|f| f.to_query_config())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let toml_funnels = toml_funnels(&state, site);
                         let db_funnels =
                             derecho_core::storage::query::query_site_funnels_config(&conn, site)?;
-                        let funnel_configs = derecho_core::storage::query::merge_funnel_configs(
-                            &toml_funnels,
-                            db_funnels,
-                        );
+                        let funnel_configs = merge_funnel_configs(&toml_funnels, db_funnels);
                         if !funnel_configs.is_empty() {
                             report.funnels = derecho_core::storage::query::query_funnels(
                                 &conn,

@@ -2487,11 +2487,7 @@ fn compute_change_findings(
     Ok(findings.into_iter().take(4).map(|(_, f)| f).collect())
 }
 
-/// Canonical site report entry point shared by OSS and Cloud:
-/// automatically enables `verified_only` when browser beacon data exists in `[from_ts, to_ts]`
-/// (falling back to all views for logs-only sites) and evaluates configured goals under the
-/// same effective filter so both surfaces stay 1-for-1 identical.
-/// Merge TOML-configured funnels with DB-stored funnels (TOML wins on name collision).
+/// Merge funnels with the same ASCII case-insensitive TOML precedence as goals.
 pub fn merge_funnel_configs(
     toml_funnels: &[FunnelConfig],
     db_funnels: Vec<FunnelConfig>,
@@ -2500,16 +2496,22 @@ pub fn merge_funnel_configs(
         return db_funnels;
     }
     let mut merged: Vec<FunnelConfig> = toml_funnels.to_vec();
-    let names: std::collections::HashSet<&str> =
-        toml_funnels.iter().map(|f| f.name.as_str()).collect();
+    let names: std::collections::HashSet<String> = toml_funnels
+        .iter()
+        .map(|f| f.name.to_ascii_lowercase())
+        .collect();
     for f in db_funnels {
-        if !names.contains(f.name.as_str()) {
+        if !names.contains(&f.name.to_ascii_lowercase()) {
             merged.push(f);
         }
     }
     merged
 }
 
+/// Canonical site report entry point shared by OSS and Cloud:
+/// automatically enables `verified_only` when browser beacon data exists in `[from_ts, to_ts]`
+/// (falling back to all views for logs-only sites) and evaluates configured goals under the
+/// same effective filter so both surfaces stay 1-for-1 identical.
 pub fn query_site_report_auto(
     conn: &Connection,
     site_id: &str,

@@ -115,6 +115,10 @@ impl History {
             .find(|g| g.name == name)
             .map(|g| g.conversions)
     }
+    pub fn duration_note(&self, r: &SiteReport, logs: &bool) -> &'static str {
+        session_note(*logs, self.raw, r.sessions.visits)
+    }
+
     pub fn duration_available(&self, report: &SiteReport) -> bool {
         self.raw && measurable_duration(report)
     }
@@ -125,9 +129,6 @@ impl History {
         };
         if !self.prior_raw || !self.same_sources || p.sessions.visits < 10 || r.sessions.visits < 10
         {
-            return String::new();
-        }
-        if !bounce && (!measurable_duration(p) || !measurable_duration(r)) {
             return String::new();
         }
         if bounce {
@@ -145,8 +146,19 @@ impl History {
 }
 
 fn measurable_duration(report: &SiteReport) -> bool {
-    let s = &report.sessions;
-    s.visits >= 10 && (s.visits > s.bounces || s.avg_duration_secs > 0)
+    report.sessions.visits >= 10
+}
+
+pub(super) fn session_note(logs: bool, raw: bool, visits: i64) -> &'static str {
+    if logs {
+        "Requires browser data"
+    } else if !raw {
+        "Details expired"
+    } else if visits < 10 {
+        "Insufficient data"
+    } else {
+        ""
+    }
 }
 
 pub(super) fn history(
@@ -177,6 +189,13 @@ pub(super) fn history(
     };
     let mut prev_points = None;
     let mut providers = r.readership.providers.clone();
+    if !f.verified_only {
+        providers.retain(|p| p.assistants + p.crawlers > 0);
+        for provider in &mut providers {
+            provider.referrals = 0;
+        }
+        providers.sort_by_key(|p| std::cmp::Reverse(p.assistants + p.crawlers));
+    }
     if compare {
         let mut pf = f.clone();
         pf.verified_only = browser_data_in_hours(db, site, prior, prior_end)?;
@@ -196,7 +215,8 @@ pub(super) fn history(
         for v in &p.readership.providers {
             let requests =
                 r.readership.has_server && p.readership.has_server && v.assistants + v.crawlers > 0;
-            let referrals = same_sources
+            let referrals = f.verified_only
+                && same_sources
                 && prior_raw
                 && !p.readership.partial_referrals
                 && !r.readership.partial_referrals
@@ -211,9 +231,7 @@ pub(super) fn history(
         let mut points = trends::buckets(db, &p, &pf, step, prior_raw)?;
         if !measurable_duration(&p) {
             for bucket in &mut points {
-                if p.sessions.visits < 10 {
-                    bucket.bounce = None;
-                }
+                bucket.bounce = None;
                 bucket.duration = None;
             }
         }
@@ -221,12 +239,17 @@ pub(super) fn history(
         previous = Some(p);
     }
     let current = trends::buckets(db, r, f, step, raw)?;
-    let band = if !f.has_drilldown() && f.verified_only && !period.live {
-        trends::weekly_band(db, site, from, end, step)?
+    let bands = if !f.has_drilldown() && !period.live {
+        let mut bands = trends::weekly_bands(db, site, from, end, step)?;
+        if !f.verified_only {
+            // Log-only slices count unverified requests, not browser pageviews.
+            bands.retain(|key, _| *key == "ai");
+        }
+        bands
     } else {
-        vec![]
+        Default::default()
     };
-    let chart=serde_json::json!({"from":from,"end":period.end,"step":step,"current":current,"previous":prev_points,"band":band,
+    let chart=serde_json::json!({"from":from,"end":period.end,"step":step,"current":current,"previous":prev_points,"bands":bands,
         "same":same_sources,"server":previous.as_ref().is_some_and(|p|p.readership.has_server) && r.readership.has_server}).to_string();
     let comparable = compare && same_sources && (prior_raw || f.is_empty());
     Ok(History {

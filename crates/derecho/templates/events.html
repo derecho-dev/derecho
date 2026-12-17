@@ -1,26 +1,47 @@
 <div class="events">
 {% for ev in recent_events %}
-  <details class="event">
+  <details class="event" name="recent-event">
     <summary>
       <time class="muted" data-ts="{{ ev.ts }}">{{ ev.ts }}</time>
       <span class="kind-dot {% if ev.traffic_kind == "human" && (ev.source == "server" || ev.source == "pixel") %}unverified{% else %}{{ ev.traffic_kind }}{% endif %}"></span>
       <span class="path mono">{{ ev.path }}{% if ev.status >= 300 %} <b class="status">{{ ev.status }}</b>{% endif %}{% if let Some(event) = ev.event_name %} · {{ event }}{% endif %}</span>
-      <span class="client">{{ ev.format_client() }}{% if let Some(country) = ev.country %} · {{ country }}{% endif %}
-        {% if ev.signature.as_deref() == Some("invalid") || ev.basis_label().contains("Impersonat") %}<strong class="status-err">{{ ev.basis_label() }}</strong>{% else if ev.signature.as_deref() == Some("verified") %} · Signed{% else if ev.basis_label().contains("IP verified") %} · Address checked{% endif %}
+      <span class="client">{% if ev.format_client() == "human" %}Unknown client{% else %}{{ ev.format_client() }}{% endif %}{% if let Some(country) = ev.country %} · {{ country }}{% endif %}
+        {% if ev.signature.as_deref() == Some("invalid") || ev.basis_label().contains("Impersonat") %}<strong class="status-err">{{ ev.basis_label().replace("IP verified","IP matched") }}</strong>{% else if ev.signature.as_deref() == Some("verified") %} · Signed{% else if ev.basis_label().contains("IP verified") %} · IP matched{% endif %}
       </span>
       <span class="event-tags">
         {% if let Some(ai) = ev.ai_referral %}<span class="referral-tag">{{ ai }}</span>{% endif %}
-        <span class="source" title="{{ ev.source_tooltip() }}">{% if ev.source == "hybrid" %}Hybrid{% else %}{{ ev.source_label() }}{% endif %}</span>
+        <span class="source" title="{% if ev.source == "hybrid" %}Browser script + server logs{% else %}{{ ev.source_tooltip() }}{% endif %}">{% if ev.source == "hybrid" %}Hybrid{% else %}{{ ev.source_label() }}{% endif %}</span>
       </span>
     </summary>
+    {% let browser = ev.traffic_kind == "human" && (ev.source == "js" || ev.source == "hybrid") %}
+    {% let ai = ev.traffic_kind == "ai_crawler" %}
     <dl>
-      <div><dt>Request</dt><dd>{{ ev.status }} · <span data-bytes="{{ ev.bytes }}">{{ ev.bytes }}</span> · {{ ev.path }}</dd></div>
-      <div><dt>Traffic</dt><dd>{% if ev.traffic_kind == "human" %}{% if ev.source == "server" || ev.source == "pixel" %}Unverified{% else %}Browser{% endif %}{% else %}{{ ev.traffic_kind }}{% endif %} · {{ ev.source_label() }}</dd></div>
-      <div><dt>Referrer</dt><dd>{{ ev.referrer_host.as_deref().unwrap_or("None recorded") }}</dd></div>
-      <div><dt>Client</dt><dd>{{ ev.format_client() }} · {{ ev.format_location() }}</dd></div>
-      <div><dt>Verification</dt><dd>{{ ev.basis_label() }}{% if let Some(id) = ev.agent_id %} · {{ id }}{% endif %}</dd></div>
-      <div><dt>IP check</dt><dd>{{ ev.address_check.as_deref().unwrap_or("Unknown") }}</dd></div>
-      <div><dt>Signature</dt><dd>{{ ev.signature.as_deref().unwrap_or("None recorded") }}{% if let Some(reason) = ev.signature_reason %} · {{ reason }}{% endif %}</dd></div>
+      {% let host = ev.referrer_host.as_deref().unwrap_or("") %}
+      {% if !host.is_empty() %}
+        <div><dt>Referrer</dt><dd>{{ host }}</dd></div>
+      {% else if browser && ev.ai_referral.is_none() %}
+        <div><dt>Referrer</dt><dd>Direct</dd></div>
+      {% endif %}
+      {% if let Some(provider) = ev.ai_referral %}
+        <div><dt>AI referral</dt><dd>{{ provider }}</dd></div>
+      {% endif %}
+      {% let city = ev.city.as_deref().unwrap_or("") %}
+      {% let country = ev.country.as_deref().unwrap_or("") %}
+      {% if !city.is_empty() || !country.is_empty() %}
+        <div><dt>Location</dt><dd>{{ city }}{% if !city.is_empty() && !country.is_empty() %}, {% endif %}{{ country }}</dd></div>
+      {% endif %}
+      {% if (ev.source == "hybrid" || ev.source == "server") && ev.status > 0 %}
+        <div><dt>HTTP</dt><dd>{{ ev.status }}{% if ev.bytes > 0 %} · <span data-bytes="{{ ev.bytes }}">{{ ev.bytes }}</span>{% endif %}</dd></div>
+      {% endif %}
+      {% if !browser %}
+        <div><dt>Classified by</dt><dd>{% match ev.basis_label().as_str() %}{% when "None" or "—" %}No classification recorded{% when label %}{{ label.replace("IP verified","IP matched") }}{% endmatch %}{% if let Some(id) = ev.agent_id %} · {{ id }}{% endif %}</dd></div>
+        {% if ai || ev.address_check.is_some() %}
+          <div><dt>IP check</dt><dd>{% match ev.address_check.as_deref() %}{% when Some("in_range") %}IP matched{% when Some("out_of_range") %}IP mismatch{% when Some("no_range") %}Inconclusive{% else %}Not recorded{% endmatch %}</dd></div>
+        {% endif %}
+        {% if ai || ev.signature.is_some() || ev.signature_reason.is_some() %}
+          <div><dt>Signature</dt><dd>{% match ev.signature.as_deref() %}{% when Some("verified") %}Signed{% when Some("invalid") %}Invalid{% when Some("unverified") %}Unchecked{% else %}None recorded{% endmatch %}{% if let Some(reason) = ev.signature_reason %} · {{ reason.replace("_"," ") }}{% endif %}</dd></div>
+        {% endif %}
+      {% endif %}
       <div><dt>Time</dt><dd data-exact="{{ ev.ts }}">{{ ev.ts }}</dd></div>
     </dl>
   </details>

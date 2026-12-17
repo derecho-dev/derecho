@@ -1,7 +1,7 @@
 {% let unit = self.view_unit() %}
 <div class="grid-2" id="people">
   <section class="block instrument">
-    <div class="panel-head"><h2>{% if is_log_only %}Top requested paths{% else %}Top pages{% endif %}</h2>
+    <div class="panel-head"><h2>{% if is_log_only %}Unverified paths{% else %}Top pages{% endif %}</h2>
       <details class="explore"><summary>Explore</summary></details>
     </div>
     <div class="meters">
@@ -9,7 +9,7 @@
       <div class="meter{% if row.current == 0 %} prior-only{% endif %}" data-value="{{ row.current }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>
         <a class="mono" href="{{ self.url_filter("page", row.label) }}" title="{{ row.label }}">{{ row.label }}</a>
         {% call amount(row.current, report.overview.pageviews, unit) %}
-        <span class="expanded">{{ row.hybrid }} hybrid · {{ row.browser }} browser only · {{ row.logs }} logs only</span>
+        <span class="expanded">{% if is_log_only %}{{ row.logs }} log only{% else %}<span title="Browser script + server logs">{{ row.hybrid }} Hybrid</span> · {{ row.browser }} browser only{% endif %}</span>
       </div>
     {% endfor %}
     </div>
@@ -23,13 +23,13 @@
     <div class="empty no-refs">No external referrers
       {% if history.raw && history.dimensions.direct > 0 %}
       <small>{{ self.num(history.dimensions.direct) }} direct visit{% if history.dimensions.direct != 1 %}s{% endif %} ({{ self.share(history.dimensions.direct, report.sessions.visits) }})</small>
-      {% else %}<small>No recorded source in this period</small>{% endif %}
+      {% else %}<small>{% if !history.raw %}Details expired{% else %}Campaign sources appear under Conversions{% endif %}</small>{% endif %}
     </div>
     {% endif %}
     <div class="meters">
     {% for row in history.refs %}
       <div class="meter{% if row.current == 0 %} prior-only{% endif %}{% if !row.detail.is_empty() %} from-ai{% endif %}" data-value="{{ row.current }}" {% if let Some(old) = row.previous %}data-old="{{ old }}"{% endif %}>
-        <a href="{{ self.url_filter("ref", row.label) }}">{{ row.label }} {% if !row.detail.is_empty() %}<small class="referral-tag">{{ row.detail }}</small>{% endif %}</a>
+        <a href="{{ self.url_filter("ref", row.label) }}">{% if row.label == "(direct)" %}(no referrer){% else %}{{ row.label }}{% endif %} {% if !row.detail.is_empty() %}<small class="referral-tag">{{ row.detail }}</small>{% endif %}</a>
         {% if is_log_only && active_filters.is_empty() %}
         {% call amount(row.current, report.overview.pageviews, "req") %}
         {% else %}

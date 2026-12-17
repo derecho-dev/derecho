@@ -471,6 +471,26 @@ impl RuntimeCatalog {
             .unwrap_or(false)
     }
 
+    /// Keep site deletion from racing a site-scoped configuration write.
+    /// The callback must only use the store, never re-enter catalog mutations.
+    pub fn with_site_write<T>(
+        &self,
+        id: &str,
+        write: impl FnOnce(&SqliteStore) -> Result<T, CatalogError>,
+    ) -> Result<T, CatalogError> {
+        let _guard = self
+            .inner
+            .write_mu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !self.has_site(id) {
+            return Err(CatalogError::NotFound(format!(
+                "site '{id}' does not exist"
+            )));
+        }
+        write(&self.inner.store)
+    }
+
     pub fn site_by_id(&self, id: &str) -> Option<SiteConfig> {
         self.inner.state.read().ok().and_then(|g| {
             g.sites
@@ -595,6 +615,8 @@ impl RuntimeCatalog {
         if affected == 0 {
             return Err(CatalogError::NotFound(format!("site '{id}' not found")));
         }
+        // Funnels are configuration. Timeline annotations stay with historical stats.
+        tx.execute("DELETE FROM site_funnels WHERE site_id = ?1", [id])?;
         tx.execute("DELETE FROM db_goals WHERE site_id = ?1", [id])?;
         tx.commit()?;
         self.reload_locked()?;

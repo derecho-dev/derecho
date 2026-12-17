@@ -28,11 +28,8 @@
     --ink-primary: #f3f4f6;
     --ink-body: #c4c8cf;
     --ink-muted: #9ca3af;
-    --accent-orange: #f97316;
-    --on-accent: #0f1115;
     --code-bg: #0c0e11;
     --warning: #fbbf24;
-    --recommend: #fb923c;
     --status-emerald: #4ade80;
     --status-coral: #f87171;
     --radius-panel: 12px;
@@ -54,9 +51,7 @@
       --ink-primary: #181a1f;
       --ink-body: #323741;
       --ink-muted: #525763;
-      --accent-orange: #9a3412;
-    --on-accent: #ffffff;
-      --code-bg: #fff; --warning: #92400e; --recommend: #9a3412;
+      --code-bg: #fff; --warning: #92400e;
       --status-emerald: #166534;
       --status-coral: #b91c1c;
     }
@@ -75,9 +70,7 @@
     --ink-primary: #181a1f;
     --ink-body: #323741;
     --ink-muted: #525763;
-    --accent-orange: #9a3412;
-    --on-accent: #ffffff;
-    --code-bg: #fff; --warning: #92400e; --recommend: #9a3412;
+    --code-bg: #fff; --warning: #92400e;
     --status-emerald: #166534;
     --status-coral: #b91c1c;
   }
@@ -127,7 +120,7 @@
   select:focus-visible,
   a:focus-visible,
   input:focus-visible {
-    outline: 2px solid var(--accent-orange);
+    outline: 2px solid var(--ink-primary);
     outline-offset: 2px;
   }
 
@@ -138,8 +131,8 @@
     z-index: 100;
     padding: 8px 14px;
     border-radius: 6px;
-    background: var(--accent-orange);
-    color: var(--on-accent);
+    background: #232830;
+    color: #f3f4f6;
     font-size: 13px;
     font-weight: 600;
     text-decoration: none;
@@ -184,7 +177,7 @@
   }
 
   .wordmark-slash {
-    color: var(--accent-orange);
+    color: #f97316;
     margin-left: 3px;
   }
 
@@ -623,7 +616,7 @@
 
   .inline-input:focus {
     border-color: var(--ink-primary);
-    outline: 2px solid var(--accent-orange);
+    outline: 2px solid var(--ink-primary);
     outline-offset: 2px;
   }
 
@@ -653,7 +646,7 @@
     font-weight: 500;
   }
   .settings-tabs a:hover { color: var(--ink-primary); }
-  .settings-tabs a[aria-current] { color: light-dark(#537300,#c4f143); border-color: currentColor; }
+  .settings-tabs a[aria-current] { color: var(--ink-primary); font-weight: 600; border-color: var(--ink-primary); }
   .settings-tabs span {
     background: var(--bg-raised);
     padding: 1px 6px;
@@ -716,7 +709,7 @@
   .rail-list a:focus-visible { outline-offset: -2px; }
   .rail-list a[aria-current] {
     background: var(--bg-raised);
-    box-shadow: inset 3px 0 0 #4ade80;
+    box-shadow: inset 3px 0 0 var(--ink-primary);
   }
   .rail-id { min-width: 0; }
   .rail-id > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -726,10 +719,10 @@
   #filterEmpty { padding: 14px; }
   [data-status] { color: var(--ink-muted); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
   [data-status]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
-  [data-status="d.js verified"] { color: var(--status-emerald); }
-  [data-status="d.js verified"]::before { background: #4ade80; }
-  [data-status="probe error"] { color: var(--status-coral); }
-  [data-status="probe error"]::before { background: #ef4444; }
+  [data-status="d.js detected"] { color: var(--status-emerald); }
+  [data-status="d.js detected"]::before { background: #4ade80; }
+  [data-status="Check failed"] { color: var(--status-coral); }
+  [data-status="Check failed"]::before { background: #ef4444; }
   .site-details { padding: 24px; min-width: 0; }
   #addSiteForm { margin: 0 0 16px; }
   #addSiteForm h2 { flex-basis: 100%; }
@@ -742,7 +735,7 @@
   .site-card-header { justify-content: space-between; padding-bottom: 20px; }
   .site-identity { gap: 4px 10px; }
   .site-name { font-size: 18px; font-weight: 600; color: var(--ink-primary); }
-  .site-name a:hover { color: var(--accent-orange); }
+  .site-name a:hover { color: var(--ink-primary); }
   .site-domain { flex-basis: 100%; color: var(--ink-muted); }
   .probe-btn small { font-size: inherit; color: var(--ink-muted); }
   .del-site-btn { background: transparent; color: var(--ink-muted); }
@@ -751,8 +744,8 @@
   .site-goals-row, .tracking { border-top: 1px solid var(--border); padding-top: 20px; }
   .site-goals-row { padding-bottom: 20px; }
   .snippet-options { display: inline-flex; padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
-  .snippet-options button { padding: 6px 10px; color: var(--ink-muted); font-size: 12px; border-radius: 5px; }
-  .snippet-options button[aria-pressed=true] { color: var(--ink-primary); background: var(--bg-raised); }
+  .snippet-options button { border: 1px solid transparent; padding: 5px 9px; color: var(--ink-muted); font-size: 12px; border-radius: 5px; }
+  .snippet-options button[aria-pressed=true] { color: #f3f4f6; background: #232830; border-color: #374151; }
   .snippet-block {
     flex-wrap: nowrap;
     margin-top: 12px;
@@ -817,8 +810,8 @@
     padding: 2px 6px;
     line-height: 14px;
     font-size: 11px;
-    color: var(--recommend);
-    background: rgba(249, 115, 22, 0.14);
+    color: var(--ink-body);
+    background: var(--border-hover);
     border-radius: var(--radius-badge);
     margin-left: 4px;
   }
@@ -1002,7 +995,7 @@
               <p class="site-domain">{{ item.domains_csv }}</p>
             </div>
             <div class="site-actions">
-              <span data-status="{{ item.probe_label }}">{{ item.probe_label }}</span>
+              <span data-status="{{ item.probe_label }}" title="Script tag check on the primary homepage">{{ item.probe_label }}</span>
               <button type="button" class="btn probe-btn">Check d.js <small>· all sites</small></button>
               {% if item.is_db %}
               <button type="button" class="btn del-site-btn" data-site="{{ item.site_id }}">Delete</button>
@@ -1130,12 +1123,12 @@
     <section class="panel" data-pane="hub" hidden aria-labelledby="hub-settings-title">
       <div class="panel-header">
         <h2 id="hub-settings-title" class="panel-title">Hub configuration</h2>
-        <code class="footer-cmd" title="Read-only startup configuration">server.toml</code>
+        <code class="footer-cmd" title="Read-only startup configuration">Configuration file</code>
       </div>
       <div class="setting-list">
         <div class="setting-row">
-          <span class="setting-label">Retention</span>
-          <span class="setting-value">{{ retention_days }} days</span>
+          <span class="setting-label">Event retention</span>
+          <span class="setting-value">{% if retention_days == 0 %}Pruning disabled{% else %}{{ retention_days }} days{% endif %}</span>
         </div>
         <div class="setting-row">
           <span class="setting-label">Dedup window</span>
@@ -1154,7 +1147,7 @@
           <span class="setting-value">{% if auto_update_geoip %}Enabled · daily DB-IP check{% else %}Disabled{% endif %}</span>
         </div>
         <div class="setting-row">
-          <span class="setting-label">AI crawler IP feeds</span>
+          <span class="setting-label">AI crawler IP ranges</span>
           <span class="setting-value">{{ ai_ranges_summary }}</span>
         </div>
         <div class="setting-row">
@@ -1163,7 +1156,7 @@
         </div>
       </div>
       <footer class="hub-note">
-        <p><code class="footer-cmd">server.toml</code> loads at startup. Entries marked <code class="footer-cmd">DB</code> update immediately through Settings or <code class="footer-cmd">POST /mcp</code>.</p>
+        <p><code class="footer-cmd">Configuration file</code> loads at startup. Entries marked <code class="footer-cmd">DB</code> update immediately through Settings or <code class="footer-cmd">POST /mcp</code>.</p>
         <p>SQLite import <code class="footer-cmd">derecho config-import</code> · First-party proxy <code class="footer-cmd">derecho snippet nginx-proxy</code></p>
       </footer>
     </section>
@@ -1177,7 +1170,7 @@
 
       <div>
         {% if webhooks.is_empty() %}
-        <p class="goal-empty">No webhooks configured yet. Add one here, via MCP (<code class="footer-cmd">add_webhook</code>), or in <code class="footer-cmd">server.toml</code>.</p>
+        <p class="goal-empty">No webhooks configured yet. Add one here, via MCP (<code class="footer-cmd">add_webhook</code>), or in <code class="footer-cmd">Configuration file</code>.</p>
         {% else %}
         <div class="webhook-top">
           <div class="webhook-title-row">
@@ -1512,7 +1505,7 @@
     document.querySelectorAll('.del-site-btn').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         const sid = btn.dataset.site;
-        if (!confirm('Delete site "' + sid + '" from settings? Historical stats are preserved.')) return;
+        if (!confirm('Delete site "' + sid + '" and its goals and funnels? Historical stats and annotations will be kept.')) return;
         try {
           await apiMutate('/api/v1/sites/' + encodeURIComponent(sid), 'DELETE');
           window.location.assign('/settings');
