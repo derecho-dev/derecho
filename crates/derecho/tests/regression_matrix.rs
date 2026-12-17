@@ -1356,7 +1356,7 @@ mod mcp_site_tools {
 
     #[tokio::test]
     async fn annotations_flow_from_mcp_to_reports_and_chart_without_traffic() {
-        let (m, _store, task, _dir) = hub().await;
+        let (m, store, task, _dir) = hub().await;
         let base =
             m.0.try_clone()
                 .unwrap()
@@ -1395,6 +1395,22 @@ mod mcp_site_tools {
         assert!(plot.contains("FirstBucket") && plot.contains("LastBucket"));
         assert!(!plot.contains("Outside"));
         assert!(plot.contains("test()") && !html.contains("<script>test()"));
+
+        // A page filter uses exact raw-event bounds, including the partial first hour.
+        let filtered = derecho_core::storage::query::query_site_report_filtered(
+            &store.read_conn().unwrap(),
+            "default",
+            end - 86401,
+            end - 1,
+            10,
+            &derecho_core::storage::query::ReportFilter {
+                page: Some("/".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filtered.overview.from_ts, end - 86401);
+        assert_eq!(filtered.annotations[0].label, "OutsideBefore");
 
         let args = json!({"site":"default","hours":24});
         let report = m.call("get_report", args.clone()).await;

@@ -2060,7 +2060,7 @@ fn report_in_hours(
             .then(|| query_evidence(conn, site_id, cur_from, to_ts))
             .transpose()?,
         changes: vec![],
-        annotations: query_annotations(conn, site_id, cur_from, to_ts)?,
+        annotations: query_annotations(conn, site_id, q_from, to_ts)?,
         funnels: vec![],
         agents: query_agents_for_site(conn, site_id)?,
     };
