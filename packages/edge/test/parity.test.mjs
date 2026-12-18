@@ -3,12 +3,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import {
   AI_CRAWLERS,
   KNOWN_BOTS,
   AI_REFERRAL_DOMAINS,
   canonicalizeIp,
+  classifyRequest,
   computeVisitorHash,
   createEdgeBridge,
   extractUaProducts,
@@ -99,6 +101,87 @@ assert.deepEqual(
   ),
   ["Mozilla", "AppleWebKit", "GPTBot"]
 );
+
+// 2c. Malformed/quoted and prefix-injected browser UAs classify as bots
+assert.deepEqual(
+  classifyRequest(
+    '"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"'
+  ),
+  { traffic_kind: "bot", bot_name: "UnknownClient" }
+);
+assert.deepEqual(
+  classifyRequest(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/158.0.0.0 Safari/537.36"'
+  ),
+  { traffic_kind: "bot", bot_name: "UnknownClient" }
+);
+assert.deepEqual(
+  classifyRequest(
+    "visionheight.com/scan Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36"
+  ),
+  { traffic_kind: "bot", bot_name: "visionheight.com/scan" }
+);
+assert.equal(
+  classifyRequest(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+  ).traffic_kind,
+  "human"
+);
+assert.equal(
+  classifyRequest("Opera/9.80 (Windows NT 6.1; WOW64) Presto/2.12.388 Version/12.18").traffic_kind,
+  "human"
+);
+
+// 2d. d.js parity & navigator.webdriver suppression
+const dJsPath = path.resolve(__dirname, "../../../crates/derecho/assets/d.js");
+const dJsSource = fs.readFileSync(dJsPath, "utf8").trim();
+const edgeCoreSrc = fs.readFileSync(path.resolve(__dirname, "../src/core.js"), "utf8");
+const fallbackMatch = edgeCoreSrc.match(/const FALLBACK_D_JS =\s*'((?:\\'|[^'])*)';/);
+assert.ok(fallbackMatch, "Could not find FALLBACK_D_JS in packages/edge/src/core.js");
+const fallbackDJs = fallbackMatch[1].replace(/\\\\/g, "\\").replace(/\\'/g, "'");
+assert.equal(fallbackDJs, dJsSource, "FALLBACK_D_JS drifted from crates/derecho/assets/d.js");
+
+function runBeaconScript(webdriver) {
+  const calls = [];
+  const win = {};
+  const sandbox = {
+    window: win,
+    document: {
+      currentScript: { dataset: { site: "mysite" }, src: "https://example.com/_d.js" },
+      referrer: "https://chatgpt.com/",
+      documentElement: { scrollHeight: 1000 },
+      addEventListener() {},
+    },
+    location: { hostname: "example.com", pathname: "/pricing", search: "", href: "https://example.com/pricing" },
+    history: {},
+    screen: { width: 1440, height: 900 },
+    navigator: { webdriver },
+    localStorage: { getItem: () => null },
+    addEventListener() {},
+    fetch: (url, init) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return Promise.resolve({ ok: true });
+    },
+  };
+  vm.runInNewContext(dJsSource, sandbox);
+  return { calls, derecho: win.derecho };
+}
+
+const automated = runBeaconScript(true);
+assert.equal(automated.calls.length, 0, "d.js must not beacon when navigator.webdriver is true");
+assert.equal(typeof automated.derecho, "function", "window.derecho must remain a callable no-op");
+automated.derecho("signup");
+assert.equal(automated.calls.length, 0, "window.derecho custom events must stay no-op under webdriver");
+
+const human = runBeaconScript(false);
+assert.equal(human.calls.length, 1, "d.js must beacon for normal browsers");
+assert.equal(human.calls[0].url, "https://example.com/_d");
+assert.deepEqual(human.calls[0].body, {
+  s: "mysite",
+  p: "/pricing",
+  r: "https://chatgpt.com/",
+  w: "1440x900",
+});
 
 // 3. Test all 4 adapters (Cloudflare Worker, Cloudflare Pages, Vercel, Netlify)
 const shipped = [];

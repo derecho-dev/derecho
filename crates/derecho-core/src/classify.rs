@@ -514,23 +514,34 @@ pub fn apply_hub_authority(ev: &mut IngestEvent) {
 }
 
 fn looks_like_browser(ua_lower: &str) -> bool {
-    let has_prefix = ua_lower.contains("mozilla/") || ua_lower.contains("opera/");
-    let has_engine = ua_lower.contains("applewebkit/")
-        || ua_lower.contains("gecko/")
-        || ua_lower.contains("trident/")
-        || ua_lower.contains("presto/")
-        || ua_lower.contains("chrome/")
-        || ua_lower.contains("crios/")
-        || ua_lower.contains("firefox/")
-        || ua_lower.contains("fxios/")
-        || ua_lower.contains("safari/")
-        || ua_lower.contains("edg/");
+    let trimmed = ua_lower.trim();
+    if trimmed.contains('"') {
+        return false;
+    }
+    let has_prefix = trimmed.starts_with("mozilla/") || trimmed.starts_with("opera/");
+    let has_engine = trimmed.contains("applewebkit/")
+        || trimmed.contains("gecko/")
+        || trimmed.contains("trident/")
+        || trimmed.contains("presto/")
+        || trimmed.contains("chrome/")
+        || trimmed.contains("crios/")
+        || trimmed.contains("firefox/")
+        || trimmed.contains("fxios/")
+        || trimmed.contains("safari/")
+        || trimmed.contains("edg/");
     has_prefix && has_engine
 }
 
 fn extract_client_token(ua: &str) -> Option<String> {
     let token = ua.split_whitespace().next()?.trim();
-    if token.is_empty() || token == "-" || token.to_ascii_lowercase().starts_with("mozilla/") {
+    if token.is_empty()
+        || token == "-"
+        || !token
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        || token.to_ascii_lowercase().starts_with("mozilla/")
+    {
         return None;
     }
     let truncated: String = token.chars().take(40).collect();
@@ -904,6 +915,46 @@ mod tests {
         let custom = classify_request("MyInternalCheck/2.3", None, None);
         assert_eq!(custom.traffic_kind, TrafficKind::Bot);
         assert_eq!(custom.bot_name.as_deref(), Some("MyInternalCheck/2.3"));
+
+        // Quoted or prefix-injected browser UAs are automated/malformed clients, not humans.
+        let quoted = classify_request(
+            r#""Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36""#,
+            None,
+            None,
+        );
+        assert_eq!(quoted.traffic_kind, TrafficKind::Bot);
+        assert_eq!(quoted.bot_name.as_deref(), Some("UnknownClient"));
+
+        let trailing_quote = classify_request(
+            r#"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/158.0.0.0 Safari/537.36""#,
+            None,
+            None,
+        );
+        assert_eq!(trailing_quote.traffic_kind, TrafficKind::Bot);
+        assert_eq!(trailing_quote.bot_name.as_deref(), Some("UnknownClient"));
+
+        let prefixed = classify_request(
+            "visionheight.com/scan Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36",
+            None,
+            None,
+        );
+        assert_eq!(prefixed.traffic_kind, TrafficKind::Bot);
+        assert_eq!(prefixed.bot_name.as_deref(), Some("visionheight.com/scan"));
+
+        // Legitimate embedded iOS WebKit and Opera Presto UAs remain human.
+        let ios_webview = classify_request(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            None,
+            None,
+        );
+        assert_eq!(ios_webview.traffic_kind, TrafficKind::Human);
+
+        let opera = classify_request(
+            "Opera/9.80 (Windows NT 6.1; WOW64) Presto/2.12.388 Version/12.18",
+            None,
+            None,
+        );
+        assert_eq!(opera.traffic_kind, TrafficKind::Human);
     }
 
     #[test]

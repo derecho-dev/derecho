@@ -354,7 +354,7 @@ pub fn parse_nginx_combined(line: &str) -> Option<ParsedLogHit> {
     let (req_line, after_req) = after_time.split_once("\" ")?;
     let mut req_parts = req_line.split_whitespace();
     let method = req_parts.next()?.to_string();
-    let uri = req_parts.next()?.to_string();
+    let uri = unescape_nginx_combined(req_parts.next()?);
 
     let (status_bytes, after_sb) = after_req.split_once(" \"")?;
     let mut sb_parts = status_bytes.split_whitespace();
@@ -364,15 +364,15 @@ pub fn parse_nginx_combined(line: &str) -> Option<ParsedLogHit> {
     let (raw_ref, after_ref) = after_sb.split_once("\" \"")?;
     let referer = match raw_ref.trim() {
         "" | "-" => None,
-        r => Some(r.to_string()),
+        r => Some(unescape_nginx_combined(r)),
     };
     // Nginx default `main` format appends `"$http_x_forwarded_for"` after `"$http_user_agent"`.
     // Slice up to the closing quote of the UA field so trailing fields never corrupt user_agent.
-    let user_agent = after_ref
+    let raw_ua = after_ref
         .split_once('"')
         .map(|(ua, _)| ua)
-        .unwrap_or(after_ref)
-        .to_string();
+        .unwrap_or(after_ref);
+    let user_agent = unescape_nginx_combined(raw_ua);
 
     Some(ParsedLogHit {
         ts,
@@ -387,6 +387,40 @@ pub fn parse_nginx_combined(line: &str) -> Option<ParsedLogHit> {
         is_non_document_fetch: false,
         signature_evidence: None,
     })
+}
+
+/// Decode Nginx default log escapes (`\xNN`) back into UTF-8 so parsed `combined` fields match
+/// raw HTTP headers (and `nginx_json`) for `visitor_hash` parity and UA classification.
+fn unescape_nginx_combined(s: &str) -> String {
+    if !s.contains("\\x") {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1] == b'x'
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 2]), hex_nibble(bytes[i + 3]))
+        {
+            out.push((hi << 4) | lo);
+            i += 4;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn extract_log_signature_evidence(
@@ -550,6 +584,29 @@ mod tests {
         assert_eq!(hit.bytes, 4321);
         assert_eq!(hit.referer.as_deref(), Some("https://chatgpt.com/"));
         assert!(hit.user_agent.contains("Chrome/131"));
+    }
+
+    #[test]
+    fn unescapes_nginx_combined_hex_escapes_for_header_parity() {
+        let line = r#"204.8.96.162 - - [18/Dec/2026:04:26:58 +0000] "GET /caf\xC3\xA9 HTTP/1.1" 200 9918 "https://example.com/\x22q\x22" "\x22Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/158.0.0.0 Safari/537.36\x22""#;
+        let hit = parse_nginx_combined(line).unwrap();
+        let raw_ua =
+            r#""Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/158.0.0.0 Safari/537.36""#;
+        assert_eq!(hit.uri, "/café");
+        assert_eq!(hit.referer.as_deref(), Some(r#"https://example.com/"q""#));
+        assert_eq!(hit.user_agent, raw_ua);
+
+        // Decoded combined-log UA must hash identically to the raw HTTP beacon User-Agent.
+        let salt = [7u8; 32];
+        assert_eq!(
+            crate::hash::compute_visitor_hash(&salt, "southsidechurch", &hit.ip, &hit.user_agent),
+            crate::hash::compute_visitor_hash(&salt, "southsidechurch", "204.8.96.162", raw_ua),
+        );
+
+        // Escaped backslashes (`\x5C`) must not double-decode into the following text.
+        assert_eq!(unescape_nginx_combined(r"\x5Cx22"), r"\x22");
+        // Invalid or truncated escapes pass through unchanged.
+        assert_eq!(unescape_nginx_combined(r"foo\xZZbar\x2"), r"foo\xZZbar\x2");
     }
 
     #[test]

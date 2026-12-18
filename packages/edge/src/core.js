@@ -9,7 +9,7 @@
 export const EDGE_VERSION = "0.1.0";
 
 const FALLBACK_D_JS =
-  '(()=>{const d=document,l=location,h=history,s=d.currentScript,ds=s&&s.dataset||{},site=ds.site||"default",ep=ds.ep||(s&&s.src?s.src.replace(/\\.js([?#].*)?$/,""):"");window.derecho=()=>{};if(!ep||/^(localhost|127\\.0\\.0\\.1|\\[::1\\])$/.test(l.hostname))return;try{if(localStorage.getItem("derecho_ignore")==="true")return}catch(_){}const ob="outbound"in ds,dl="downloads"in ds,sc="scroll"in ds;let last="",first=1,ms=0,ls=0;function send(ev,ovp){const p=ovp||(l.pathname+l.search);if(!ev&&p===last)return;if(!ev){flushScroll();last=p;ms=0;ls=0}const r=first?(d.referrer||""):"";if(!ev)first=0;const body=JSON.stringify({s:site,p,r,w:screen.width+"x"+screen.height,e:ev||undefined});fetch(ep,{method:"POST",body,headers:{"content-type":"text/plain"},keepalive:true,credentials:"omit"}).catch(()=>{})}function flushScroll(){const b=ms>=90?100:ms>=75?75:ms>=50?50:ms>=25?25:0;if(!sc||b<=ls||!last)return;ls=b;send("scroll:"+b,last)}const ps=h.pushState;if(ps){h.pushState=function(){ps.apply(this,arguments);send()}}addEventListener("popstate",()=>send());if(ob||dl){d.addEventListener("click",e=>{const a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a)return;try{const u=new URL(a.href,l.href);if(!/^https?:$/.test(u.protocol))return;const m=dl&&u.pathname.match(/\\.([a-z0-9]{2,5})$/i);if(dl&&(a.hasAttribute("download")||(m&&/^(pdf|zip|dmg|pkg|exe|msi|tar|gz|tgz|csv|xlsx?|docx?|pptx?|mp3|mp4|epub)$/i.test(m[1])))){send("download:"+(m?m[1].toLowerCase():"file"))}else if(ob&&u.hostname&&u.hostname!==l.hostname){send("outbound:"+u.hostname.replace(/^www\\./,""))}}catch(_){}},true)}if(sc){addEventListener("scroll",()=>{const sh=d.documentElement.scrollHeight;if(sh>innerHeight*1.15){const pct=Math.round(((scrollY+innerHeight)/sh)*100);if(pct>ms)ms=pct}},{passive:true});d.addEventListener("visibilitychange",()=>{if(d.visibilityState==="hidden")flushScroll()});addEventListener("pagehide",flushScroll)}window.derecho=send;send()})();';
+  '(()=>{const d=document,l=location,h=history,s=d.currentScript,ds=s&&s.dataset||{},site=ds.site||"default",ep=ds.ep||(s&&s.src?s.src.replace(/\\.js([?#].*)?$/,""):"");window.derecho=()=>{};if(!ep||navigator.webdriver||/^(localhost|127\\.0\\.0\\.1|\\[::1\\])$/.test(l.hostname))return;try{if(localStorage.getItem("derecho_ignore")==="true")return}catch(_){}const ob="outbound"in ds,dl="downloads"in ds,sc="scroll"in ds;let last="",first=1,ms=0,ls=0;function send(ev,ovp){const p=ovp||(l.pathname+l.search);if(!ev&&p===last)return;if(!ev){flushScroll();last=p;ms=0;ls=0}const r=first?(d.referrer||""):"";if(!ev)first=0;const body=JSON.stringify({s:site,p,r,w:screen.width+"x"+screen.height,e:ev||undefined});fetch(ep,{method:"POST",body,headers:{"content-type":"text/plain"},keepalive:true,credentials:"omit"}).catch(()=>{})}function flushScroll(){const b=ms>=90?100:ms>=75?75:ms>=50?50:ms>=25?25:0;if(!sc||b<=ls||!last)return;ls=b;send("scroll:"+b,last)}const ps=h.pushState;if(ps){h.pushState=function(){ps.apply(this,arguments);send()}}addEventListener("popstate",()=>send());if(ob||dl){d.addEventListener("click",e=>{const a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a)return;try{const u=new URL(a.href,l.href);if(!/^https?:$/.test(u.protocol))return;const m=dl&&u.pathname.match(/\\.([a-z0-9]{2,5})$/i);if(dl&&(a.hasAttribute("download")||(m&&/^(pdf|zip|dmg|pkg|exe|msi|tar|gz|tgz|csv|xlsx?|docx?|pptx?|mp3|mp4|epub)$/i.test(m[1])))){send("download:"+(m?m[1].toLowerCase():"file"))}else if(ob&&u.hostname&&u.hostname!==l.hostname){send("outbound:"+u.hostname.replace(/^www\\./,""))}}catch(_){}},true)}if(sc){addEventListener("scroll",()=>{const sh=d.documentElement.scrollHeight;if(sh>innerHeight*1.15){const pct=Math.round(((scrollY+innerHeight)/sh)*100);if(pct>ms)ms=pct}},{passive:true});d.addEventListener("visibilitychange",()=>{if(d.visibilityState==="hidden")flushScroll()});addEventListener("pagehide",flushScroll)}window.derecho=send;send()})();';
 
 export const STATIC_EXT_RE =
   /\.(?:css|js|mjs|map|svg|png|jpe?g|webp|gif|ico|avif|woff2?|ttf|eot|otf|mp4|webm|ogg|mp3|pdf|zip|gz|tar|wasm)$/i;
@@ -521,24 +521,33 @@ function detectAiReferral(referrerHost, utmSource) {
 }
 
 function looksLikeBrowser(uaLower) {
-  const hasPrefix = uaLower.includes("mozilla/") || uaLower.includes("opera/");
+  const trimmed = uaLower.trim();
+  if (trimmed.includes('"')) return false;
+  const hasPrefix = trimmed.startsWith("mozilla/") || trimmed.startsWith("opera/");
   const hasEngine =
-    uaLower.includes("applewebkit/") ||
-    uaLower.includes("gecko/") ||
-    uaLower.includes("trident/") ||
-    uaLower.includes("presto/") ||
-    uaLower.includes("chrome/") ||
-    uaLower.includes("crios/") ||
-    uaLower.includes("firefox/") ||
-    uaLower.includes("fxios/") ||
-    uaLower.includes("safari/") ||
-    uaLower.includes("edg/");
+    trimmed.includes("applewebkit/") ||
+    trimmed.includes("gecko/") ||
+    trimmed.includes("trident/") ||
+    trimmed.includes("presto/") ||
+    trimmed.includes("chrome/") ||
+    trimmed.includes("crios/") ||
+    trimmed.includes("firefox/") ||
+    trimmed.includes("fxios/") ||
+    trimmed.includes("safari/") ||
+    trimmed.includes("edg/");
   return hasPrefix && hasEngine;
 }
 
 function extractClientToken(ua) {
   const token = (ua || "").trim().split(/\s+/)[0];
-  if (!token || token === "-" || token.toLowerCase().startsWith("mozilla/")) return undefined;
+  if (
+    !token ||
+    token === "-" ||
+    !/^[A-Za-z0-9]/.test(token) ||
+    token.toLowerCase().startsWith("mozilla/")
+  ) {
+    return undefined;
+  }
   return token.slice(0, 40);
 }
 
