@@ -9,6 +9,7 @@ use std::time::Duration;
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Pass,
+    Unverified,
     Warning,
     Failure,
 }
@@ -143,12 +144,43 @@ pub async fn run_doctor(
 
     // Check log sources and Web Bot Auth signature header capture capability.
     let local = health::snapshot(&cfg);
+    if cfg.mode == Mode::Agent || !local.sources.is_empty() {
+        checks.push(delivery(&local, cfg.mode));
+    }
     for (src, source) in cfg.agent.sources.iter().zip(local.sources) {
+        use derecho_core::config::LogFormat;
+        if matches!(src.format, LogFormat::NginxCombined | LogFormat::NginxJson) {
+            let (severity, detail) = nginx_access(&src.path);
+            checks.push(CheckItem::new(
+                format!("rotation_access:{}", src.path.display()),
+                severity,
+                detail,
+            ));
+        }
+        let (severity, detail) = if source.rotation_warning() {
+            (
+                Severity::Warning,
+                "Rotated log still receiving writes. Check worker permissions and reopen logs."
+                    .into(),
+            )
+        } else if let Some(ts) = source.observed() {
+            (
+                Severity::Pass,
+                format!("Event collected from replacement log at Unix time {ts}."),
+            )
+        } else {
+            (Severity::Unverified,"Awaiting a rotation and an event on the replacement. Check again after the next scheduled rotation.".into())
+        };
+        checks.push(CheckItem::new(
+            format!("rotation_observed:{}", src.path.display()),
+            severity,
+            detail,
+        ));
         checks.push(CheckItem::new(
             format!("log_source:{}", src.path.display()),
             if !source.readable() {
                 Severity::Failure
-            } else if source.is_large() || source.poll_overdue() {
+            } else if source.is_large() || source.poll_overdue() || source.rotation_warning() {
                 Severity::Warning
             } else {
                 Severity::Pass
@@ -292,6 +324,62 @@ pub async fn run_doctor(
     Ok(ok)
 }
 
+fn delivery(local: &health::Snapshot, mode: Mode) -> CheckItem {
+    let result = |severity, detail| CheckItem::new("delivery", severity, detail);
+    let now = chrono::Utc::now().timestamp();
+    let (ts, label) = if mode == Mode::Agent {
+        let q = local.queue.as_ref();
+        let d = q.and_then(|q| q.delivery.as_ref());
+        if q.is_some_and(|q| q.quarantined > 0)
+            || d.and_then(|d| d.oldest_queued_ts)
+                .is_some_and(|ts| now.saturating_sub(ts) >= 300)
+        {
+            return result(
+                Severity::Warning,
+                "Delayed or quarantined events. Inspect status --json.".into(),
+            );
+        }
+        (
+            d.and_then(|d| d.last_ack_ts),
+            "Hub acknowledged an agent batch",
+        )
+    } else {
+        (
+            local
+                .sources
+                .iter()
+                .filter_map(|s| s.readiness.admitted_ts)
+                .max(),
+            "Standalone inbox accepted a log event",
+        )
+    };
+    match ts {
+        Some(ts) if (0..300).contains(&now.saturating_sub(ts)) => {
+            result(Severity::Pass, format!("{label} at Unix time {ts}."))
+        }
+        _ => result(
+            Severity::Unverified,
+            "No delivery confirmed in the last five minutes. Check with a logged request.".into(),
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod nginx;
+fn nginx_access(path: &Path) -> (Severity, String) {
+    #[cfg(target_os = "linux")]
+    if let Some(check) = nginx::check(path) {
+        return check;
+    }
+    (
+        Severity::Unverified,
+        format!(
+            "Check directory traversal and file write access as the Nginx worker for {}.",
+            path.display()
+        ),
+    )
+}
+
 fn spool_preflight(path: &Path) -> CheckItem {
     let (severity, detail) = match missing_spool(path) {
         Ok(Some(dir)) => (
@@ -379,6 +467,12 @@ fn print_doctor(report: &DoctorReport, json_output: bool) {
             .any(|c| c.severity == Severity::Warning)
         {
             "WARNINGS"
+        } else if report
+            .checks
+            .iter()
+            .any(|c| c.severity == Severity::Unverified)
+        {
+            "UNVERIFIED CHECKS"
         } else {
             "OK"
         }
@@ -386,6 +480,7 @@ fn print_doctor(report: &DoctorReport, json_output: bool) {
     for c in &report.checks {
         let icon = match c.severity {
             Severity::Pass => "✓",
+            Severity::Unverified => "? unverified",
             Severity::Warning => "⚠",
             Severity::Failure => "✗",
         };
@@ -429,6 +524,25 @@ fn standalone_checkpoints(path: &Path) -> CheckItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_is_not_a_failure_or_delivery_confirmation() {
+        let mut local = health::Snapshot::default();
+        let c = delivery(&local, Mode::Agent);
+        assert_eq!(serde_json::to_value(&c).unwrap()["severity"], "unverified");
+        assert!(c.ok);
+        local.queue = Some(health::Queue {
+            pending: 0,
+            quarantined: 0,
+            evicted_total: 0,
+            payload_bytes: 0,
+            capacity_bytes: 100,
+            delivery: None,
+        });
+        assert_eq!(delivery(&local, Mode::Agent).severity, Severity::Unverified);
+        local.queue.as_mut().unwrap().quarantined = 1;
+        assert_eq!(delivery(&local, Mode::Agent).severity, Severity::Warning);
+    }
 
     #[test]
     fn unresolved_parent_is_a_nonfatal_warning() {

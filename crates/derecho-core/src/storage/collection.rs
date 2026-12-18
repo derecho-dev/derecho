@@ -12,6 +12,30 @@ CREATE TABLE IF NOT EXISTS log_observations (
     rejected_total INTEGER NOT NULL
 ) WITHOUT ROWID;";
 
+// Kept separate so older observation databases stay readable. The overlap
+// cursor is committed in the same transaction as both files' events.
+pub const READINESS: &str = "
+CREATE TABLE IF NOT EXISTS log_readiness (
+    source BLOB PRIMARY KEY,
+    admitted_ts INTEGER,
+    replacement_ts INTEGER,
+    detached INTEGER NOT NULL,
+    old_inode INTEGER, old_offset INTEGER, started INTEGER, last_growth INTEGER
+) WITHOUT ROWID;";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overlap {
+    pub inode: u64,
+    pub offset: u64,
+    pub started: i64,
+    pub last_growth: i64,
+}
+
+pub fn overlap(db: &Connection, path: &str) -> rusqlite::Result<Option<Overlap>> {
+    db.query_row("SELECT old_inode,old_offset,started,last_growth FROM log_readiness WHERE source=? AND old_inode IS NOT NULL",
+        [source_key(path)], |r| Ok(Overlap { inode:r.get::<_,i64>(0)? as u64, offset:r.get(1)?, started:r.get(2)?, last_growth:r.get(3)? })).optional()
+}
+
 #[derive(Debug, Default, Copy, Clone)]
 pub struct Poll {
     pub ts: i64,
@@ -19,6 +43,10 @@ pub struct Poll {
     pub rejected: u64,
     pub fallback_events: u64,
     pub rotated: bool,
+    pub overlap: Option<Overlap>,
+    pub detached: bool,
+    pub admitted: bool,
+    pub active_event: bool,
     pub truncated: bool,
 }
 
@@ -42,6 +70,31 @@ impl Poll {
                 self.rotated.then_some(self.ts),
                 self.truncated.then_some(self.ts),
                 self.rejected
+            ],
+        )?;
+        let old = self.overlap;
+        // NULL: no known replacement. Zero: switched, waiting for an
+        // accepted event. A simultaneous truncation belongs to the old log.
+        let active = self.active_event.then_some(self.ts);
+        let replacement = self.rotated.then_some(active.unwrap_or(0));
+        db.execute(
+            "INSERT INTO log_readiness
+             (source,admitted_ts,replacement_ts,detached,old_inode,old_offset,started,last_growth)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(source) DO UPDATE SET
+               admitted_ts=COALESCE(excluded.admitted_ts, admitted_ts),
+               replacement_ts=CASE
+                 WHEN excluded.replacement_ts IS NOT NULL THEN excluded.replacement_ts
+                 WHEN ?9 THEN NULL
+                 WHEN replacement_ts=0 THEN COALESCE(?10,0)
+                 ELSE replacement_ts END,
+               detached=excluded.detached,old_inode=excluded.old_inode,old_offset=excluded.old_offset,
+               started=excluded.started,last_growth=excluded.last_growth",
+            params![
+                source, self.admitted.then_some(self.ts), replacement, self.detached,
+                old.map(|o| o.inode as i64), old.map(|o| o.offset),
+                old.map(|o| o.started), old.map(|o| o.last_growth),
+                self.truncated, active,
             ],
         )?;
         Ok(())

@@ -769,6 +769,7 @@ fn run_status(cfg: &Config, json_output: bool) -> anyhow::Result<()> {
 
 #[derive(Serialize)]
 struct TestHitResult {
+    rotation_tested: bool,
     ok: bool,
     hub_url: String,
     site_id: String,
@@ -906,6 +907,7 @@ async fn run_test_hit(
     }
 
     let res = TestHitResult {
+        rotation_tested: false,
         ok: ack.accepted == 2 && js_status == 202,
         hub_url: base.to_string(),
         site_id: site_id.to_string(),
@@ -921,6 +923,7 @@ async fn run_test_hit(
             res.server_batch_accepted,
             res.js_beacon_status
         );
+        println!("Direct ingestion only. This bypasses log collection and does not test rotation.");
     }
     if !res.ok {
         std::process::exit(1);

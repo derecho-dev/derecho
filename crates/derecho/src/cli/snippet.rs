@@ -94,7 +94,10 @@ WantedBy=multi-user.target"#
 
 pub fn render_snippet(target: &str, config_path: &Path) -> anyhow::Result<String> {
     match target.to_ascii_lowercase().as_str() {
-        "nginx" => Ok(r#"# Option A (built-in combined format — zero root nginx.conf changes, works on Forge):
+        "nginx" => Ok(r#"# Nginx workers need search (x) on every parent directory after rotation.
+# Check: sudo -u <worker> test -x /var/log/nginx
+# Verify writes after nginx -s reopen and the next scheduled rotation.
+# Option A (built-in combined format — zero root nginx.conf changes, works on Forge):
 access_log /var/log/nginx/site-access.log combined;
 
 # Option B (structured JSON format — add inside http { ... } in /etc/nginx/nginx.conf; captures Web Bot Auth signature headers):
@@ -176,6 +179,9 @@ handle /_d {{
 # read/write access to each active log and write/search access to its directory.
 # copytruncate keeps the inode but can lose writes between copy and truncate.
 # Prefer rename and reopen when the web server supports it.
+# Nginx workers need search (x) on every parent directory and write access
+# to the replacement log. Test nginx -s reopen and verify new writes reach
+# the active file. A reload can hide worker permission failures.
 # Dry run: sudo logrotate -d /etc/logrotate.d/derecho
 /home/forge/.derecho/*-access.log {
     su forge forge

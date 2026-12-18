@@ -359,6 +359,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "CREATE INDEX IF NOT EXISTS idx_raw_server_ts ON raw_events(site_id,ts)
          WHERE source IN ('server','hybrid');",
     ),
+    (19, super::collection::READINESS),
 ];
 
 pub fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {

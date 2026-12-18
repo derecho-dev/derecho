@@ -323,7 +323,7 @@ impl HubShipper {
         let (feeds, _, oldest) = derecho_core::botip::dynamic_bot_ip_stats();
         health.fresh_address_feeds = Some(feeds);
         health.oldest_feed_ts = oldest;
-        sources.sort_by_key(|s| (!s.stalled && !s.unreadable, !s.large));
+        sources.sort_by_key(|s| (!s.writer_detached, !s.stalled && !s.unreadable, !s.large));
         health.omitted_sources = sources
             .len()
             .saturating_sub(derecho_core::delivery::SOURCE_LIMIT);

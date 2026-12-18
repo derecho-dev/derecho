@@ -1,5 +1,8 @@
 //! Local diagnostics only. Never initialize a database or send paths to a hub.
-use crate::agent::{oversized, tailer::file_inode};
+use crate::agent::{
+    oversized,
+    tailer::{REOPEN_GRACE, TailCursor, archive_metadata, file_inode, rotated_file},
+};
 use derecho_core::{
     config::{Config, Mode},
     storage::{collection, intake},
@@ -60,11 +63,22 @@ impl Queue {
     }
 }
 
+#[derive(Default, Serialize)]
+pub(super) struct Readiness {
+    pub admitted_ts: Option<i64>,
+    pub replacement_ts: Option<i64>,
+    pub detached: bool,
+    pub overlapping: bool,
+}
+
 #[derive(Serialize)]
 pub struct Source {
+    pub(super) readiness: Readiness,
     number: usize,
     path: String,
     size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotated_bytes: Option<u64>,
     unread_bytes: Option<u64>,
     large: Option<bool>,
     state: &'static str,
@@ -101,6 +115,21 @@ impl Source {
         {
             self.state = "poll_overdue";
         }
+    }
+
+    pub fn rotation_warning(&self) -> bool {
+        self.state == "rotated_log_active" || self.readiness.detached
+    }
+
+    pub(super) fn observed(&self) -> Option<i64> {
+        self.readiness.replacement_ts.filter(|_| {
+            !self.rotation_warning()
+                && !self.readiness.overlapping
+                && matches!(
+                    self.state,
+                    "caught_up" | "pending" | "waiting_for_newline" | "record_boundary_unknown"
+                )
+        })
     }
 
     pub fn is_large(&self) -> bool {
@@ -147,8 +176,22 @@ impl Source {
         if let Some(n) = self.unread_bytes {
             detail.push_str(&format!(" · {} unread", units(n)));
         }
+        if let Some(bytes) = self.rotated_bytes {
+            detail.push_str(&format!(" · Rotated file {}", units(bytes)));
+        }
         if self.poll_overdue() {
             detail.push_str(" · Complete records are waiting. The last saved poll is overdue. Check the collector and storage permissions.");
+        }
+        if self.readiness.detached {
+            detail.push_str(
+                " · Writer still appending to rotated log at last poll. Check worker permissions.",
+            );
+        } else if self.state == "rotated_log_active" {
+            detail.push_str(" · Rotated log modified after the reopen grace period. Check worker permissions and reopen logs.");
+        } else if self.state == "rotation_unverified" {
+            detail.push_str(
+                " · Empty replacement. Cannot verify the previous file at .1. Check the writer.",
+            );
         }
         if self.is_large() {
             detail.push_str(" · Large log file. Check rotation and free disk space.");
@@ -180,8 +223,39 @@ impl Source {
         let Some((inode, offset)) = cursor else {
             return Ok(());
         };
-        if inode != file_inode(&meta) {
-            self.state = "rotation_detected";
+        let changed = inode != file_inode(&meta);
+        if size == 0 && (changed || offset == 0) {
+            let old = if changed {
+                rotated_file(path, &meta, TailCursor { inode, offset })
+                    .and_then(|file| file.metadata().ok())
+            } else {
+                archive_metadata(path)
+            };
+            if let Some(old) = old {
+                self.rotated_bytes = Some(old.len());
+                let gap = old
+                    .modified()
+                    .ok()
+                    .zip(meta.modified().ok())
+                    .and_then(|(last, created)| last.duration_since(created).ok());
+                if gap.is_some_and(|d| d > REOPEN_GRACE) {
+                    self.large = Some(oversized(old.len(), limit));
+                    self.state = "rotated_log_active";
+                } else {
+                    self.state = "waiting_for_first_write";
+                }
+                if changed {
+                    self.unread_bytes = Some(old.len().saturating_sub(offset));
+                }
+                return Ok(());
+            }
+        }
+        if changed {
+            self.state = if size == 0 {
+                "rotation_unverified"
+            } else {
+                "rotation_detected"
+            };
         } else if offset > size {
             self.state = "truncation_detected";
         } else {
@@ -218,6 +292,7 @@ pub struct Snapshot {
 
 #[derive(Default)]
 struct Saved {
+    readiness: Readiness,
     cursor: Option<(u64, u64)>,
     history: Option<collection::History>,
 }
@@ -261,6 +336,9 @@ fn read_store(cfg: &Config, path: &Path, report: &mut Snapshot) -> rusqlite::Res
         [],
         |r| r.get::<_, bool>(0),
     )?;
+    let has_readiness = tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='log_readiness'")?
+        .exists([])?;
     let mut cursors = Vec::new();
     for src in &cfg.agent.sources {
         let key = src.path.to_string_lossy();
@@ -279,7 +357,17 @@ fn read_store(cfg: &Config, path: &Path, report: &mut Snapshot) -> rusqlite::Res
         } else {
             None
         };
-        cursors.push(Saved { cursor, history });
+        let readiness = if has_readiness {
+            tx.query_row("SELECT admitted_ts,NULLIF(replacement_ts,0),detached,old_inode IS NOT NULL FROM log_readiness WHERE source=?",
+                [collection::source_key(&key)],|r|Ok(Readiness{admitted_ts:r.get(0)?,replacement_ts:r.get(1)?,detached:r.get(2)?,overlapping:r.get(3)?})).optional()?.unwrap_or_default()
+        } else {
+            Readiness::default()
+        };
+        cursors.push(Saved {
+            cursor,
+            history,
+            readiness,
+        });
     }
     Ok(cursors)
 }
@@ -315,11 +403,13 @@ pub fn snapshot(cfg: &Config) -> Snapshot {
             number: report.sources.len() + 1,
             path: src.path.display().to_string(),
             size_bytes: None,
+            rotated_bytes: None,
             unread_bytes: None,
             large: None,
             state: initial,
             error: None,
             history: row.history,
+            readiness: row.readiness,
         };
         if let Err(e) = source.inspect(&src.path, cfg.agent.log_warn_mb, row.cursor) {
             source.state = "unreadable";
@@ -359,6 +449,69 @@ mod tests {
     }
 
     #[test]
+    fn observed_requires_event_on_replacement_and_no_pending_rotation() {
+        let (_dir, cfg) = setup(Mode::Agent);
+        let path = &cfg.agent.sources[0].path;
+        let key = path.to_str().unwrap();
+        std::fs::write(path, b"a\n").unwrap();
+        let spool = LocalSpool::open(&cfg.agent.spool_path, 1).unwrap();
+        spool
+            .save_checkpoint(key, file_inode(&path.metadata().unwrap()), 2)
+            .unwrap();
+        let db = Connection::open(&cfg.agent.spool_path).unwrap();
+        let save = |p: collection::Poll| p.record(&db, &collection::source_key(key)).unwrap();
+        let check = || snapshot(&cfg).sources.pop().unwrap().observed();
+        assert_eq!(check(), None);
+        save(collection::Poll {
+            ts: 10,
+            active_event: true,
+            admitted: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), None);
+        save(collection::Poll {
+            ts: 11,
+            rotated: true,
+            admitted: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), None);
+        save(collection::Poll {
+            ts: 12,
+            active_event: true,
+            admitted: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), Some(12));
+        save(collection::Poll {
+            ts: 13,
+            detached: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), None);
+        save(collection::Poll {
+            ts: 14,
+            ..Default::default()
+        });
+        assert_eq!(check(), Some(12));
+        save(collection::Poll {
+            ts: 15,
+            truncated: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), None);
+        save(collection::Poll {
+            ts: 16,
+            truncated: true,
+            rotated: true,
+            active_event: true,
+            admitted: true,
+            ..Default::default()
+        });
+        assert_eq!(check(), Some(16));
+    }
+
+    #[test]
     fn never_initialize_or_migrate_spool() {
         let (_dir, cfg) = setup(Mode::Agent);
         assert!(!snapshot(&cfg).sources[0].readable());
@@ -373,6 +526,38 @@ mod tests {
         assert!(report.database_error.is_some());
         assert_eq!(report.sources[0].state, "checkpoint_unavailable");
         assert_eq!(cfg.agent.spool_path.metadata().unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_distinguishes_quiet_rotation_from_late_writes() {
+        let (_dir, cfg) = setup(Mode::Agent);
+        let path = &cfg.agent.sources[0].path;
+        let file = File::create(path).unwrap();
+        let spool = LocalSpool::open(&cfg.agent.spool_path, 1).unwrap();
+        spool
+            .save_checkpoint(
+                path.to_str().unwrap(),
+                file_inode(&file.metadata().unwrap()),
+                0,
+            )
+            .unwrap();
+        let rotated = format!("{}.1", path.display());
+        std::fs::rename(path, &rotated).unwrap();
+        let new = File::create(path).unwrap();
+        let now = std::time::SystemTime::now();
+        new.set_modified(now).unwrap();
+        assert_eq!(snapshot(&cfg).sources[0].state, "waiting_for_first_write");
+        file.set_len(10).unwrap();
+        file.set_modified(now + REOPEN_GRACE + std::time::Duration::from_secs(2))
+            .unwrap();
+        let report = snapshot(&cfg);
+        assert!(report.sources[0].rotation_warning());
+        assert_eq!(report.sources[0].state, "rotated_log_active");
+        std::fs::remove_file(rotated).unwrap();
+        let report = snapshot(&cfg);
+        assert_eq!(report.sources[0].state, "rotation_unverified");
+        assert!(!report.sources[0].rotation_warning());
     }
 
     #[test]

@@ -83,6 +83,7 @@ impl LocalSpool {
              );",
         )?;
         conn.execute_batch(collection::SCHEMA)?;
+        conn.execute_batch(collection::READINESS)?;
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS delivery_state (
@@ -397,6 +398,10 @@ impl LocalSpool {
             })
             .unwrap_or(0);
         ((total.max(0) as u64).saturating_mul(100) / self.max_bytes).min(100) as u8
+    }
+
+    pub fn overlap(&self, path: &str) -> rusqlite::Result<Option<collection::Overlap>> {
+        collection::overlap(&self.conn.lock().expect("spool lock poisoned"), path)
     }
 
     pub fn get_checkpoint(&self, path: &str) -> rusqlite::Result<Option<(u64, u64)>> {

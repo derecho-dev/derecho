@@ -101,15 +101,9 @@ pub async fn run_agent(
     for src in &config.agent.sources {
         let key = src.path.to_string_lossy().to_string();
         if let Some((inode, offset)) = spool.get_checkpoint(&key)? {
-            states.insert(
-                key,
-                TailState {
-                    cursor: TailCursor { inode, offset },
-                    open_file: None,
-                    poll: Default::default(),
-                    current_len: 0,
-                },
-            );
+            let mut state = TailState::resume(src, TailCursor { inode, offset });
+            state.restore_overlap(src, spool.overlap(&key)?);
+            states.insert(key, state);
         }
     }
 
@@ -172,9 +166,14 @@ pub async fn run_agent(
                             match spool.push_observed_poll(&events, &key, &next) {
                                 Ok(_) => {
                                     stalls.committed(&key);
+                                    next.report_transition(prev, &key);
                                     states.insert(key.clone(), next);
                                 }
-                                Err(e) => stalls.failed(&key, next.poll.records, threshold, e),
+                                Err(e) => {
+                                    stalls.failed(&key, next.poll.records, threshold, e);
+                                    let retry = next.retry_from(states.remove(&key));
+                                    states.insert(key.clone(), retry);
+                                }
                             }
                         }
                     }
@@ -187,14 +186,17 @@ pub async fn run_agent(
                 }
 
                 let stalled = stalls.active(&key);
+                let writer_detached = states.get(&key).is_some_and(TailState::writer_detached);
                 let mut rows = observations.lock().expect("source health lock");
                 if rows.len() == i {
                     rows.push(Default::default());
                 }
                 let old = &rows[i];
-                let issue_since_ts = if !large && !stalled && !unreadable {
+                let issue_since_ts = if !large && !stalled && !unreadable && !writer_detached {
                     None
-                } else if (large, stalled, unreadable) == (old.large, old.stalled, old.unreadable) {
+                } else if (large, stalled, unreadable, writer_detached)
+                    == (old.large, old.stalled, old.unreadable, old.writer_detached)
+                {
                     old.issue_since_ts
                 } else {
                     Some(chrono::Utc::now().timestamp())
@@ -204,6 +206,7 @@ pub async fn run_agent(
                     large,
                     stalled,
                     unreadable,
+                    writer_detached,
                     sampled: true,
                     signature_capable: Some(!matches!(
                         src.format,
@@ -409,6 +412,7 @@ pub async fn run_standalone_tailers(
                         Origin::log_poll(&key, cursor.inode, cursor.offset, Some(next.poll));
                     if store.writer().admit(origin, events).await == Admission::Stored {
                         stalls.committed(&key);
+                        next.report_transition(prev, &key);
                         states.insert(key, next);
                     } else {
                         stalls.failed(
@@ -417,6 +421,8 @@ pub async fn run_standalone_tailers(
                             threshold,
                             "standalone inbox unavailable",
                         );
+                        let retry = next.retry_from(states.remove(&key));
+                        states.insert(key, retry);
                     }
                 }
             }
@@ -461,15 +467,12 @@ async fn load_standalone_checkpoints(
             None => None,
         };
         if let Some((inode, offset)) = cursor {
-            states.insert(
-                key,
-                TailState {
-                    cursor: TailCursor { inode, offset },
-                    open_file: None,
-                    poll: Default::default(),
-                    current_len: 0,
-                },
+            let mut state = TailState::resume(src, TailCursor { inode, offset });
+            state.restore_overlap(
+                src,
+                derecho_core::storage::collection::overlap(&*store.read_conn()?, &key)?,
             );
+            states.insert(key, state);
         }
     }
     Ok(states)

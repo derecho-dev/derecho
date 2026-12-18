@@ -33,6 +33,8 @@ pub struct Source {
     pub signature_capable: Option<bool>,
     pub large: bool,
     pub stalled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writer_detached: bool,
     pub unreadable: bool,
     pub sampled: bool,
     pub issue_since_ts: Option<i64>,
@@ -77,7 +79,7 @@ impl Health {
             || self
                 .sources
                 .iter()
-                .any(|s| s.large || s.stalled || s.unreadable)
+                .any(|s| s.large || s.stalled || s.unreadable || s.writer_detached)
     }
 
     pub fn summary(&self) -> String {
@@ -121,6 +123,11 @@ impl Health {
             let mut issues = Vec::new();
             if s.unreadable {
                 issues.push("unreadable · check path and permissions");
+            }
+            if s.writer_detached {
+                issues.push(
+                    "still writing to rotated log · check worker permissions and reopen logs",
+                );
             }
             if s.stalled {
                 issues.push("stalled · check checkpoint storage");
@@ -209,6 +216,21 @@ mod tests {
         let h = from_heartbeat(&bytes, &batch).unwrap();
         assert!(!h.delayed());
         assert!(!serde_json::to_string(&h).unwrap().contains("secret"));
+        assert!(!h.sources[0].writer_detached);
+        assert!(
+            !serde_json::to_string(&h)
+                .unwrap()
+                .contains("writer_detached")
+        );
+        let mut warning = value.clone();
+        warning["health"]["sources"][0]["writer_detached"] = true.into();
+        let sample = from_heartbeat(&serde_json::to_vec(&warning).unwrap(), &batch).unwrap();
+        assert!(sample.needs_attention());
+        assert!(
+            sample
+                .summary()
+                .contains("Log 1 · still writing to rotated log")
+        );
         assert!(notice(Some(&h), Some(1000), 1200).0);
         batch.batch_id = Some(3);
         assert!(from_heartbeat(&bytes, &batch).is_none());
