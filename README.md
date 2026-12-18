@@ -38,7 +38,7 @@ Script-only trackers can't see crawlers or AI assistants that never run JavaScri
 
 ## Quick start
 
-Install the static binary (Linux `x86_64` or macOS `arm64`):
+Install the static binary (Linux `x86_64`; on macOS or Linux `arm64`, build from source with `cargo install --git https://github.com/derecho-dev/derecho derecho`):
 
 ```bash
 curl -fsSL https://dl.derecho.dev/install.sh | sh

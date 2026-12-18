@@ -19,11 +19,9 @@ case "${OS}/${ARCH}" in
   Linux/x86_64|Linux/amd64)
     ARTIFACT="derecho-linux-x86_64-musl"
     ;;
-  Darwin/arm64|Darwin/aarch64)
-    ARTIFACT="derecho-darwin-aarch64"
-    ;;
   *)
-    echo "error: unsupported platform ${OS}/${ARCH} (prebuilt binaries: Linux x86_64 musl, macOS arm64)" >&2
+    echo "error: no prebuilt binary for ${OS}/${ARCH} (prebuilt binaries: Linux x86_64 musl)" >&2
+    echo "Build from source instead: cargo install --git https://github.com/derecho-dev/derecho derecho" >&2
     exit 1
     ;;
 esac

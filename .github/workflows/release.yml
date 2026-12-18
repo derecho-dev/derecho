@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -29,9 +33,6 @@ jobs:
           fi
           echo "Verified tag ${GITHUB_REF_NAME} matches Cargo.toml version ${CARGO_VER}"
 
-  docs-check:
-    runs-on: ubuntu-latest
-    steps:
       - name: Check whether DERECHO_DEV_READ_TOKEN is available
         id: token
         env:
@@ -49,17 +50,11 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.token.outputs.available == 'true'
-      - uses: actions/checkout@v4
-        if: steps.token.outputs.available == 'true'
         with:
           repository: derecho-dev/derecho.dev
           ref: main
           path: derecho-dev
           token: ${{ secrets.DERECHO_DEV_READ_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.token.outputs.available == 'true'
-      - uses: Swatinem/rust-cache@v2
-        if: steps.token.outputs.available == 'true'
       - uses: actions/setup-node@v4
         if: steps.token.outputs.available == 'true'
         with:
@@ -72,55 +67,46 @@ jobs:
           node scripts/check-mcp-docs.mjs self-hosted crates/derecho/src/server/mcp.rs derecho-dev/docs/mcp-tools.html
 
   release:
-    needs: [check, docs-check]
+    needs: [check]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            artifact: derecho-linux-x86_64-musl
-            use_musl: true
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: derecho-darwin-aarch64
-            use_musl: false
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      ARTIFACT: derecho-linux-x86_64-musl
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: Install build & signing tools (Linux)
-        if: matrix.use_musl
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-musl
+      - name: Install build & signing tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools minisign
-      - name: Install signing tools (macOS)
-        if: ${{ !matrix.use_musl }}
-        run: brew install minisign awscli
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} --bin derecho
+        run: cargo build --release --target "${TARGET}" --bin derecho
       - name: Package & sign artifact
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
-          cp target/${{ matrix.target }}/release/derecho ${{ matrix.artifact }}
-          shasum -a 256 ${{ matrix.artifact }} > ${{ matrix.artifact }}.sha256
+          cp "target/${TARGET}/release/derecho" "${ARTIFACT}"
+          sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256"
           trap 'rm -f minisign.key' EXIT
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
-          minisign -S -s minisign.key -m ${{ matrix.artifact }} \
-            -t "derecho ${GITHUB_REF_NAME} ${{ matrix.artifact }}" \
-            -x ${{ matrix.artifact }}.minisig
+          minisign -S -s minisign.key -m "${ARTIFACT}" \
+            -t "derecho ${GITHUB_REF_NAME} ${ARTIFACT}" \
+            -x "${ARTIFACT}.minisig"
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            ${{ matrix.artifact }}
-            ${{ matrix.artifact }}.sha256
-            ${{ matrix.artifact }}.minisig
+            derecho-linux-x86_64-musl
+            derecho-linux-x86_64-musl.sha256
+            derecho-linux-x86_64-musl.minisig
       - name: Upload versioned artifacts to Cloudflare R2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -130,19 +116,13 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          for f in "${{ matrix.artifact }}" "${{ matrix.artifact }}.sha256" "${{ matrix.artifact }}.minisig"; do
+          for f in "${ARTIFACT}" "${ARTIFACT}.sha256" "${ARTIFACT}.minisig"; do
             aws s3 cp "$f" "s3://${R2_BUCKET}/${TAG}/${f}" \
               --endpoint-url "$R2_ENDPOINT" \
               --cache-control "public, max-age=31536000, immutable"
           done
-
-  publish-manifest:
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Publish manifest.json and install.sh to Cloudflare R2
+        if: ${{ !contains(github.ref_name, '-') }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

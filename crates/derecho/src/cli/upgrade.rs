@@ -48,14 +48,17 @@ pub struct UpgradeOptions {
     pub json: bool,
 }
 
-pub fn platform_artifact() -> Result<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+fn platform_artifact_for(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
         ("linux", "x86_64") => Ok("derecho-linux-x86_64-musl"),
-        ("macos", "aarch64") => Ok("derecho-darwin-aarch64"),
         (os, arch) => bail!(
-            "unsupported platform {os}/{arch} (prebuilt binaries: linux/x86_64, macos/aarch64)"
+            "unsupported platform {os}/{arch} (prebuilt binaries: linux/x86_64; build from source with `cargo install --git https://github.com/derecho-dev/derecho derecho`)"
         ),
     }
+}
+
+pub fn platform_artifact() -> Result<&'static str> {
+    platform_artifact_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn validate_tag(tag: &str) -> Result<()> {
@@ -450,12 +453,26 @@ mod tests {
         assert!(PublicKey::from_base64(MINISIGN_PUBLIC_KEY).is_ok());
     }
 
+    #[test]
+    fn platform_artifact_supports_linux_x86_64_only() {
+        assert_eq!(
+            platform_artifact_for("linux", "x86_64").unwrap(),
+            "derecho-linux-x86_64-musl"
+        );
+        for (os, arch) in [("macos", "aarch64"), ("linux", "aarch64")] {
+            let err = platform_artifact_for(os, arch).unwrap_err().to_string();
+            assert!(err.contains("cargo install"), "unexpected err: {err}");
+        }
+    }
+
     #[tokio::test]
     async fn upgrade_mock_server_blocks_downgrade_and_tampered_downloads() {
         use axum::Router;
         use axum::routing::get;
 
-        let artifact = platform_artifact().unwrap();
+        let Ok(artifact) = platform_artifact() else {
+            return;
+        };
         let fake_bin = b"not-a-real-binary-payload".to_vec();
         let good_sha = format!("{}  {artifact}\n", hex::encode(Sha256::digest(&fake_bin)));
         let bad_sig = "untrusted comment: fake\nRWT8dXA4/njl9tHs0BOVi3HDSI5IJFrBwfCBg0quA3GS5VR5T6JPi5h5\ntrusted comment: derecho v9.9.9 wrong\nAAAA\n";
