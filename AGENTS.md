@@ -14,10 +14,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## CI & Pushes
-- **Watch CI after every push:** Whenever you push to a branch with GitHub Actions CI, do not consider the task done until the triggered run finishes green (`gh run list -L 5` / `gh run watch <id> --exit-status`).
-- **Respond to failures immediately:** If CI fails, inspect the failing logs (`gh run view <id> --log-failed`), fix the root cause, re-run local checks, push the fix, and watch the new CI run until it passes.
+## CI, Branches & Pushes
+- **Primary forge & mirror:** `origin` is Gitea (`git.nrsil.io/kyle/derecho`, running CI/releases on `sleepwalker`); GitHub (`github` remote) is automatically kept in sync via Gitea push mirrors as backup and public release host.
+- **Branch model (`dev` / `main`):** Do active development on `dev` (runs CI only; never publishes or releases). Fast-forward `main` from `dev` only when shipping; cut releases with `./scripts/release.sh <version>`.
+- **Watch CI after every push:** Whenever you push to `origin` (`git.nrsil.io`), do not consider the task done until the triggered Gitea Actions run finishes green (check `https://git.nrsil.io/api/v1/repos/kyle/derecho/actions/runs` via `keys exec GITEA_ADMIN_TOKEN`).
+- **Respond to failures immediately:** If CI fails, inspect the failing job logs via the Gitea Actions API, fix the root cause, re-run local checks, push the fix, and watch the new run until it passes.
 - **Never ship or tag on red/pending CI:** Wait for CI to pass before tagging a release or handing off work as complete.
+- **Internal notes:** Engineering audits, roadmaps, `TASKS.md`, and design prototypes live in `../derecho-notes` (`kyle/derecho-notes`), not in this repo.
 
 ## Key Invariants
 - **Single-writer SQLite:** All writes go through the dedicated background writer thread in `derecho-core::storage::writer` in batched transactions. Dashboard/API reads use the read-only WAL pool.

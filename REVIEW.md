@@ -16,7 +16,7 @@
   - `crates/derecho-core/src/auth.rs`, `client.rs`, `hash.rs`
   - `crates/derecho/assets/d.js`, `packages/edge/src/core.js`
   - `crates/derecho/src/server/ingest.rs`, `crates/derecho/src/server/mcp.rs`
-  - `.github/workflows/`
+  - `.gitea/workflows/`
 - **Normal:** `crates/derecho-core/src/storage/query.rs`, `classify.rs`, `dedup.rs`, CLI/hub handlers.
 - **Low:** Docs, tests, comments.
 
