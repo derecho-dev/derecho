@@ -25,7 +25,7 @@ jobs:
       - name: Clone sibling derecho.dev for docs gate
         id: docs
         env:
-          GITEA_READ_TOKEN: ${{ secrets.GITEA_READ_TOKEN }}
+          GITEA_READ_TOKEN: ${{ secrets.DERECHO_READ_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${GITEA_READ_TOKEN}" ]; then
