@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+      - name: Clone sibling derecho.dev for docs gate
+        id: docs
+        env:
+          GITEA_READ_TOKEN: ${{ secrets.GITEA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEA_READ_TOKEN}" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GITEA_READ_TOKEN not configured; skipping cross-repo docs-check"
+            exit 0
+          fi
+          export GIT_TERMINAL_PROMPT=0
+          BRANCH="${GITHUB_REF_NAME}"
+          if [ "$BRANCH" != "dev" ] && [ "$BRANCH" != "main" ]; then
+            BRANCH="dev"
+          fi
+          clone_repo() {
+            git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GITEA_READ_TOKEN"; }; f' \
+              clone -q --depth 1 --branch "$1" "${GITHUB_SERVER_URL}/kyle/derecho.dev.git" derecho-dev
+          }
+          clone_repo "$BRANCH" 2>/dev/null || clone_repo main
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.docs.outputs.available == 'true'
+        with:
+          node-version: "22"
+
+      - name: Build derecho and run one-way docs gate
+        if: steps.docs.outputs.available == 'true'
+        run: |
+          cargo build --bin derecho
+          node derecho-dev/scripts/check-docs.mjs --binary target/debug/derecho --mode=pr
+          node scripts/check-mcp-docs.mjs self-hosted crates/derecho/src/server/mcp.rs derecho-dev/docs/mcp-tools.html

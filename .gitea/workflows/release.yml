@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      ARTIFACT: derecho-linux-x86_64-musl
+      GH_REPO: derecho-dev/derecho
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release tag matches Cargo.toml workspace version
+        run: |
+          CARGO_VER=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version[[:space:]]*=/{gsub(/["[:space:]]/, "", $3); print $3; exit}' Cargo.toml)
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [ "$CARGO_VER" != "$TAG_VER" ]; then
+            echo "error: git tag ${GITHUB_REF_NAME} does not match Cargo.toml workspace.package.version (${CARGO_VER})" >&2
+            exit 1
+          fi
+          echo "Verified tag ${GITHUB_REF_NAME} matches Cargo.toml version ${CARGO_VER}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-musl
+
+      - name: Run checks before building release
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Install build, signing, and upload tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools minisign jq curl awscli
+
+      - name: Build static Linux x86_64 musl binary
+        run: cargo build --release --target "${TARGET}" --bin derecho
+
+      - name: Package & sign artifact
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          cp "target/${TARGET}/release/derecho" "${ARTIFACT}"
+          sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256"
+          trap 'rm -f minisign.key' EXIT
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
+          minisign -S -s minisign.key -m "${ARTIFACT}" \
+            -t "derecho ${GITHUB_REF_NAME} ${ARTIFACT}" \
+            -x "${ARTIFACT}.minisig"
+
+      - name: Upload versioned artifacts to Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          for f in "${ARTIFACT}" "${ARTIFACT}.sha256" "${ARTIFACT}.minisig"; do
+            aws s3 cp "$f" "s3://${R2_BUCKET}/${TAG}/${f}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+      - name: Push tag to GitHub and publish GitHub Release
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          IS_PRERELEASE="false"
+          case "$TAG" in
+            *-*) IS_PRERELEASE="true" ;;
+          esac
+
+          # Ensure the tag (and main if ancestor) exist on GitHub before creating the Release.
+          export GIT_TERMINAL_PROMPT=0
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_RELEASE_TOKEN"; }; f' \
+            push "https://github.com/${GH_REPO}.git" "refs/tags/${TAG}:refs/tags/${TAG}"
+
+          AUTH="Authorization: Bearer ${GH_RELEASE_TOKEN}"
+          API="https://api.github.com/repos/${GH_REPO}"
+
+          # Reuse existing release on retry, otherwise create it.
+          REL_JSON=$(curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
+            "${API}/releases/tags/${TAG}" 2>/dev/null || true)
+          if [ -z "$REL_JSON" ]; then
+            BODY=$(jq -n --arg tag "$TAG" --argjson pre "$IS_PRERELEASE" \
+              '{tag_name: $tag, name: $tag, prerelease: $pre, generate_release_notes: true}')
+            REL_JSON=$(curl -fsSL -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" \
+              -d "$BODY" "${API}/releases")
+          fi
+          REL_ID=$(printf '%s' "$REL_JSON" | jq -r '.id')
+
+          # Delete any previously uploaded asset with the same name so re-runs stay idempotent.
+          for f in "${ARTIFACT}" "${ARTIFACT}.sha256" "${ARTIFACT}.minisig"; do
+            EXISTING_ID=$(printf '%s' "$REL_JSON" | jq -r --arg name "$f" '.assets[]? | select(.name == $name) | .id' | head -n 1)
+            if [ -n "$EXISTING_ID" ]; then
+              curl -fsSL -X DELETE -H "$AUTH" -H "Accept: application/vnd.github+json" \
+                "${API}/releases/assets/${EXISTING_ID}"
+            fi
+            curl -fsSL -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@${f}" \
+              "https://uploads.github.com/repos/${GH_REPO}/releases/${REL_ID}/assets?name=${f}" >/dev/null
+          done
+
+      - name: Publish manifest.json and install.sh to Cloudflare R2
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          UPDATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          # Guard against moving manifest.json backwards on an older tag's CI re-run.
+          if aws s3 cp "s3://${R2_BUCKET}/manifest.json" current-manifest.json --endpoint-url "$R2_ENDPOINT" 2>/dev/null; then
+            CUR_STABLE="$(jq -r '.stable // empty' current-manifest.json)"
+            if [ -n "$CUR_STABLE" ]; then
+              TOP="$(printf '%s\n%s\n' "$CUR_STABLE" "$TAG" | sort -V | tail -n 1)"
+              if [ "$TOP" != "$TAG" ]; then
+                echo "Skipping manifest update: current stable (${CUR_STABLE}) is newer than ${TAG}"
+                exit 0
+              fi
+            fi
+          fi
+
+          cat > manifest.json <<EOF
+          {
+            "latest": "${TAG}",
+            "stable": "${TAG}",
+            "updated": "${UPDATED}",
+            "public_key": "RWT8dXA4/njl9tHs0BOVi3HDSI5IJFrBwfCBg0quA3GS5VR5T6JPi5h5"
+          }
+          EOF
+          aws s3 cp manifest.json "s3://${R2_BUCKET}/manifest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json" \
+            --cache-control "public, max-age=60"
+          aws s3 cp scripts/install.sh "s3://${R2_BUCKET}/install.sh" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "text/x-shellscript; charset=utf-8" \
+            --cache-control "public, max-age=300"
