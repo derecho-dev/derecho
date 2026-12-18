@@ -596,7 +596,7 @@
     const canvases = document.querySelectorAll("canvas.sparkline");
     if (!canvases.length) return;
     const dpr = window.devicePixelRatio || 1;
-    const colors = { bot_hits: "#64748b", ai_crawler_hits: "#a78bfa", pageviews: "#22c55e" };
+    const colors = { ai_crawler_hits: "#a78bfa", pageviews: "#22c55e" };
     canvases.forEach((cv) => {
       const rawPts = JSON.parse(cv.dataset.series || "[]");
       const pts = densifySeries(rawPts, cv.dataset.hours);
@@ -606,13 +606,13 @@
       const ctx = cv.getContext("2d");
       ctx.scale(dpr, dpr);
 
-      const peak = Math.max(0, ...pts.map((p) => Math.max(p.pageviews, p.ai_crawler_hits, p.bot_hits)));
+      const peak = Math.max(0, ...pts.map((p) => Math.max(p.pageviews, p.ai_crawler_hits)));
       if (!peak) {
         ctx.fillStyle = "#4b5563";
         ctx.fillRect(w / 2 - 6, h / 2, 12, 1);
         return;
       }
-      const maxVal = Math.max(12, peak * 1.1);
+      const maxVal = Math.max(2, peak * 1.1);
       for (const [name, stroke] of Object.entries(colors)) {
         if (!pts.some((p) => p[name] > 0)) continue;
         const coords = pts.map((p, i) => [
