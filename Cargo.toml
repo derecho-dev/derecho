@@ -20,7 +20,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 ed25519-dalek = { version = "3", default-features = false }
 hex = "0.4"
-maxminddb = "0.27"
+maxminddb = "0.31"
 memmap2 = "0.9"
 mime_guess = "2"
 minisign-verify = "0.2"
