@@ -138,10 +138,15 @@ pub struct GeoLocationStat {
 
 impl GeoLocationStat {
     pub fn format_label(&self) -> String {
-        match (self.city.is_empty(), self.region.is_empty()) {
-            (false, false) => format!("{}, {} · {}", self.city, self.region, self.country),
+        let region = if self.region == self.city {
+            ""
+        } else {
+            self.region.as_str()
+        };
+        match (self.city.is_empty(), region.is_empty()) {
+            (false, false) => format!("{}, {} · {}", self.city, region, self.country),
             (false, true) => format!("{} · {}", self.city, self.country),
-            (true, false) => format!("{} · {}", self.region, self.country),
+            (true, false) => format!("{} · {}", region, self.country),
             (true, true) => self.country.clone(),
         }
     }
@@ -208,11 +213,36 @@ impl RecentEvent {
         let Some(ref cc) = self.country else {
             return "—".to_string();
         };
-        match (self.city.as_deref(), self.region.as_deref()) {
-            (Some(c), Some(r)) if !c.is_empty() && !r.is_empty() => format!("{c}, {r} ({cc})"),
-            (Some(c), _) if !c.is_empty() => format!("{c} ({cc})"),
-            (_, Some(r)) if !r.is_empty() => format!("{r} ({cc})"),
-            _ => cc.clone(),
+        let city = self.city.as_deref().unwrap_or("");
+        let region = self
+            .region
+            .as_deref()
+            .filter(|r| !r.is_empty() && *r != city)
+            .unwrap_or("");
+        match (city.is_empty(), region.is_empty()) {
+            (false, false) => format!("{city}, {region} ({cc})"),
+            (false, true) => format!("{city} ({cc})"),
+            (true, false) => format!("{region} ({cc})"),
+            (true, true) => cc.clone(),
+        }
+    }
+
+    pub fn location_label(&self) -> Option<String> {
+        let city = self.city.as_deref().unwrap_or("");
+        let region = self
+            .region
+            .as_deref()
+            .filter(|r| !r.is_empty() && *r != city)
+            .unwrap_or("");
+        let country = self.country.as_deref().unwrap_or("");
+        let parts: Vec<&str> = [city, region, country]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
         }
     }
 
@@ -337,6 +367,8 @@ pub struct ReportFilter {
     pub page: Option<String>,
     pub referrer: Option<String>,
     pub country: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
     pub city: Option<String>,
     pub browser: Option<String>,
     pub os: Option<String>,
@@ -358,6 +390,7 @@ impl ReportFilter {
         self.page.is_some()
             || self.referrer.is_some()
             || self.country.is_some()
+            || self.region.is_some()
             || self.city.is_some()
             || self.browser.is_some()
             || self.os.is_some()
@@ -1113,7 +1146,7 @@ pub fn recent_in_window(
     let rows = stmt.query_map(rusqlite::named_params! {
         ":site_id":site_id, ":from_ts":range.start(), ":to_ts":range.end(),
         ":limit":limit as i64, ":offset":offset as i64, ":page":filter.page,
-        ":referrer":filter.referrer, ":country":filter.country, ":city":filter.city,
+        ":referrer":filter.referrer, ":country":filter.country, ":region":filter.region, ":city":filter.city,
         ":browser":filter.browser, ":os":filter.os, ":device":filter.device,
         ":utm_source":filter.utm_source, ":utm_campaign":filter.utm_campaign, ":verified_only":false,
     }, |r| {
@@ -1311,6 +1344,7 @@ const RAW_FILTER_SQL: &str = "
            AND (:page IS NULL OR path = :page)
            AND (:referrer IS NULL OR (:referrer = '(direct)' AND referrer_host IS NULL) OR referrer_host = :referrer)
            AND (:country IS NULL OR country = :country)
+           AND (:region IS NULL OR region = :region)
            AND (:city IS NULL OR city = :city)
            AND (:browser IS NULL OR browser = :browser)
            AND (:os IS NULL OR os = :os)
@@ -1331,6 +1365,7 @@ const SESSION_FILTER_BASE_SQL: &str = "
            ))
            AND (:referrer IS NULL OR (:referrer = '(direct)' AND referrer_host IS NULL) OR referrer_host = :referrer)
            AND (:country IS NULL OR country = :country)
+           AND (:region IS NULL OR region = :region)
            AND (:city IS NULL OR city = :city)
            AND (:browser IS NULL OR browser = :browser)
            AND (:os IS NULL OR os = :os)
@@ -1350,6 +1385,7 @@ const SESSION_FILTER_SQL: &str = "
            ))
            AND (:referrer IS NULL OR (:referrer = '(direct)' AND referrer_host IS NULL) OR referrer_host = :referrer)
            AND (:country IS NULL OR country = :country)
+           AND (:region IS NULL OR region = :region)
            AND (:city IS NULL OR city = :city)
            AND (:browser IS NULL OR browser = :browser)
            AND (:os IS NULL OR os = :os)
@@ -1395,6 +1431,7 @@ pub fn query_error_pages(
             ":page": filter.page.as_deref(),
             ":referrer": filter.referrer.as_deref(),
             ":country": filter.country.as_deref(),
+            ":region": filter.region.as_deref(),
             ":city": filter.city.as_deref(),
             ":browser": filter.browser.as_deref(),
             ":os": filter.os.as_deref(),
@@ -1473,6 +1510,7 @@ pub fn query_session_stats(
             ":page": filter.page.as_deref(),
             ":referrer": filter.referrer.as_deref(),
             ":country": filter.country.as_deref(),
+            ":region": filter.region.as_deref(),
             ":city": filter.city.as_deref(),
             ":browser": filter.browser.as_deref(),
             ":os": filter.os.as_deref(),
@@ -1517,6 +1555,7 @@ pub fn query_session_stats(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1698,6 +1737,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1761,6 +1801,7 @@ fn report_in_hours(
                     ":page": filter.page.as_deref(),
                     ":referrer": filter.referrer.as_deref(),
                     ":country": filter.country.as_deref(),
+                    ":region": filter.region.as_deref(),
                     ":city": filter.city.as_deref(),
                     ":browser": filter.browser.as_deref(),
                     ":os": filter.os.as_deref(),
@@ -1805,6 +1846,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1847,6 +1889,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1888,6 +1931,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1927,6 +1971,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -1968,6 +2013,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -2013,6 +2059,7 @@ fn report_in_hours(
                 ":page": filter.page.as_deref(),
                 ":referrer": filter.referrer.as_deref(),
                 ":country": filter.country.as_deref(),
+                ":region": filter.region.as_deref(),
                 ":city": filter.city.as_deref(),
                 ":browser": filter.browser.as_deref(),
                 ":os": filter.os.as_deref(),
@@ -2174,6 +2221,7 @@ pub fn query_funnels(
         (":page", &no_page),
         (":referrer", &filter.referrer),
         (":country", &filter.country),
+        (":region", &filter.region),
         (":city", &filter.city),
         (":browser", &filter.browser),
         (":os", &filter.os),
@@ -3012,6 +3060,7 @@ pub fn query_goals(
                     ":page": filter.page.as_deref(),
                     ":referrer": filter.referrer.as_deref(),
                     ":country": filter.country.as_deref(),
+                    ":region": filter.region.as_deref(),
                     ":city": filter.city.as_deref(),
                     ":browser": filter.browser.as_deref(),
                     ":os": filter.os.as_deref(),
@@ -3050,6 +3099,7 @@ pub fn query_goals(
                     ":page": filter.page.as_deref(),
                     ":referrer": filter.referrer.as_deref(),
                     ":country": filter.country.as_deref(),
+                    ":region": filter.region.as_deref(),
                     ":city": filter.city.as_deref(),
                     ":browser": filter.browser.as_deref(),
                     ":os": filter.os.as_deref(),
@@ -3269,7 +3319,7 @@ fn distinct_visitor_buckets(
     let rows = stmt.query_map(rusqlite::named_params! {
         ":step":step, ":site_id": site_id, ":from_ts": from_ts, ":to_ts": to_ts,
         ":page": filter.page, ":referrer": filter.referrer, ":country": filter.country,
-        ":city": filter.city, ":browser": filter.browser, ":os": filter.os,
+        ":region": filter.region, ":city": filter.city, ":browser": filter.browser, ":os": filter.os,
         ":device": filter.device, ":utm_source": filter.utm_source, ":utm_campaign": filter.utm_campaign,
         ":verified_only": filter.verified_only,
     }, |r| {
@@ -3510,4 +3560,109 @@ pub fn query_requests_slice(
         errors_5xx,
         timeseries,
     })
+}
+
+#[cfg(test)]
+mod geo_tests {
+    use super::*;
+
+    fn event_with_geo(
+        city: Option<&str>,
+        region: Option<&str>,
+        country: Option<&str>,
+    ) -> RecentEvent {
+        RecentEvent {
+            ts: 0,
+            path: "/".into(),
+            status: 200,
+            bytes: 0,
+            referrer_host: None,
+            traffic_kind: "human".into(),
+            bot_name: None,
+            ai_referral: None,
+            country: country.map(str::to_owned),
+            region: region.map(str::to_owned),
+            city: city.map(str::to_owned),
+            browser: None,
+            os: None,
+            device: None,
+            source: "js".into(),
+            event_name: None,
+            agent_id: None,
+            basis: None,
+            signature: None,
+            signature_reason: None,
+            address_check: None,
+        }
+    }
+
+    #[test]
+    fn geo_location_formatting_includes_region_and_deduplicates_city_states() {
+        assert_eq!(
+            GeoLocationStat {
+                country: "US".into(),
+                region: "TX".into(),
+                city: "Tyler".into(),
+                hits: 1,
+            }
+            .format_label(),
+            "Tyler, TX · US"
+        );
+        assert_eq!(
+            GeoLocationStat {
+                country: "SG".into(),
+                region: "Singapore".into(),
+                city: "Singapore".into(),
+                hits: 1,
+            }
+            .format_label(),
+            "Singapore · SG"
+        );
+        assert_eq!(
+            event_with_geo(Some("Portland"), Some("OR"), Some("US")).location_label(),
+            Some("Portland, OR, US".into())
+        );
+        assert_eq!(
+            event_with_geo(Some("Portland"), Some("OR"), Some("US")).format_location(),
+            "Portland, OR (US)"
+        );
+        assert_eq!(
+            event_with_geo(Some("Singapore"), Some("Singapore"), Some("SG")).location_label(),
+            Some("Singapore, SG".into())
+        );
+        assert_eq!(
+            event_with_geo(None, Some("Texas"), Some("US")).location_label(),
+            Some("Texas, US".into())
+        );
+        assert_eq!(event_with_geo(None, None, None).location_label(), None);
+    }
+
+    #[test]
+    fn report_filter_disambiguates_same_city_by_region() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::storage::migrations::apply_migrations(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,country,region,city,bytes) VALUES
+               ('s',100,X'00000000000000000000000000000001','/or',200,'human','js','US','OR','Portland',0),
+               ('s',101,X'00000000000000000000000000000002','/me',200,'human','js','US','ME','Portland',0);
+             INSERT INTO sessions(site_id,visitor_hash,started_ts,last_ts,entry_path,exit_path,pageviews,country,region,city) VALUES
+               ('s',X'00000000000000000000000000000001',100,100,'/or','/or',1,'US','OR','Portland'),
+               ('s',X'00000000000000000000000000000002',101,101,'/me','/me',1,'US','ME','Portland');",
+        )
+        .unwrap();
+        let f = ReportFilter {
+            country: Some("US".into()),
+            region: Some("OR".into()),
+            city: Some("Portland".into()),
+            ..ReportFilter::default()
+        };
+        let events = recent_in_window(&db, "s", Some("all"), 10, 0, 0..=200, &f).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].path, "/or");
+        assert_eq!(events[0].region.as_deref(), Some("OR"));
+        let report = query_site_report_filtered(&db, "s", 0, 200, 10, &f).unwrap();
+        assert_eq!(report.overview.pageviews, 1);
+        assert_eq!(report.geo_locations.len(), 1);
+        assert_eq!(report.geo_locations[0].region, "OR");
+    }
 }

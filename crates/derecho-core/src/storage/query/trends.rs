@@ -58,7 +58,7 @@ macro_rules! filters {
     ($site:expr,$from:expr,$to:expr,$f:expr $(,$key:literal=>$value:expr)*) => {
         rusqlite::named_params!{
         ":site_id":$site,":from_ts":$from,":to_ts":$to,":page":$f.page,":referrer":$f.referrer,
-        ":country":$f.country,":city":$f.city,":browser":$f.browser,":os":$f.os,
+        ":country":$f.country,":region":$f.region,":city":$f.city,":browser":$f.browser,":os":$f.os,
         ":device":$f.device,":utm_source":$f.utm_source,":utm_campaign":$f.utm_campaign,
         ":verified_only":$f.verified_only,$($key:$value,)*}
     }

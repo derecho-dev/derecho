@@ -25,10 +25,8 @@
       {% if let Some(provider) = ev.ai_referral %}
         <div><dt>AI referral</dt><dd>{{ provider }}</dd></div>
       {% endif %}
-      {% let city = ev.city.as_deref().unwrap_or("") %}
-      {% let country = ev.country.as_deref().unwrap_or("") %}
-      {% if !city.is_empty() || !country.is_empty() %}
-        <div><dt>Location</dt><dd>{{ city }}{% if !city.is_empty() && !country.is_empty() %}, {% endif %}{{ country }}</dd></div>
+      {% if let Some(loc) = ev.location_label() %}
+        <div><dt>Location</dt><dd>{{ loc }}</dd></div>
       {% endif %}
       {% if (ev.source == "hybrid" || ev.source == "server") && ev.status > 0 %}
         <div><dt>HTTP</dt><dd>{{ ev.status }}{% if ev.bytes > 0 %} · <span data-bytes="{{ ev.bytes }}">{{ ev.bytes }}</span>{% endif %}</dd></div>

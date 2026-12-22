@@ -385,6 +385,9 @@ impl DashboardTemplate {
         if let Some(ref v) = f.country {
             out.push_str(&format!("&country={}", Self::enc(v)));
         }
+        if let Some(ref v) = f.region {
+            out.push_str(&format!("&region={}", Self::enc(v)));
+        }
         if let Some(ref v) = f.city {
             out.push_str(&format!("&city={}", Self::enc(v)));
         }
@@ -434,6 +437,7 @@ impl DashboardTemplate {
             "ref" => f.referrer = Some(value.to_string()),
             "country" => {
                 f.country = Some(value.to_string());
+                f.region = None;
                 f.city = None;
             }
             "browser" => f.browser = Some(value.to_string()),
@@ -444,9 +448,14 @@ impl DashboardTemplate {
         self.build_url(self.hours, &self.activity_filter, &f)
     }
 
-    fn url_location(&self, country: &str, city: &str) -> String {
+    fn url_location(&self, country: &str, region: &str, city: &str) -> String {
         let mut f = self.filter.clone();
         f.country = Some(country.to_string());
+        f.region = if region.is_empty() {
+            None
+        } else {
+            Some(region.to_string())
+        };
         f.city = if city.is_empty() {
             None
         } else {
@@ -469,6 +478,7 @@ pub struct DashboardQuery {
     #[serde(rename = "ref")]
     pub ref_host: Option<String>,
     pub country: Option<String>,
+    pub region: Option<String>,
     pub city: Option<String>,
     pub browser: Option<String>,
     pub os: Option<String>,
@@ -1653,6 +1663,7 @@ pub async fn handle_dashboard(
         page: q.page.filter(|s| !s.trim().is_empty()),
         referrer: q.ref_host.filter(|s| !s.trim().is_empty()),
         country: q.country.filter(|s| !s.trim().is_empty()),
+        region: q.region.filter(|s| !s.trim().is_empty()),
         city: q.city.filter(|s| !s.trim().is_empty()),
         browser: q.browser.filter(|s| !s.trim().is_empty()),
         os: q.os.filter(|s| !s.trim().is_empty()),
@@ -1668,6 +1679,9 @@ pub async fn handle_dashboard(
     }
     if let Some(ref c) = filter.country {
         active_filters.push(("country".into(), c.clone()));
+    }
+    if let Some(ref r) = filter.region {
+        active_filters.push(("region".into(), r.clone()));
     }
     if let Some(ref c) = filter.city {
         active_filters.push(("city".into(), c.clone()));
@@ -2719,31 +2733,33 @@ pub async fn handle_slice(
                 .geo_locations
                 .iter()
                 .map(|g| {
+                    let region = if g.region == g.city {
+                        ""
+                    } else {
+                        g.region.as_str()
+                    };
                     let lbl = if g.city.is_empty() {
-                        if g.region.is_empty() {
+                        if region.is_empty() {
                             g.country.clone()
                         } else {
-                            format!("{}, {}", g.region, g.country)
+                            format!("{region}, {}", g.country)
                         }
-                    } else if g.region.is_empty() {
+                    } else if region.is_empty() {
                         format!("{}, {}", g.city, g.country)
                     } else {
-                        format!("{}, {}, {}", g.city, g.region, g.country)
+                        format!("{}, {region}, {}", g.city, g.country)
                     };
-                    let href = if g.city.is_empty() {
-                        format!(
-                            "/?site={}&hours={hours}&country={}",
-                            site_id,
-                            url_encode_param(&g.country)
-                        )
-                    } else {
-                        format!(
-                            "/?site={}&hours={hours}&country={}&city={}",
-                            site_id,
-                            url_encode_param(&g.country),
-                            url_encode_param(&g.city)
-                        )
-                    };
+                    let mut href = format!(
+                        "/?site={}&hours={hours}&country={}",
+                        site_id,
+                        url_encode_param(&g.country)
+                    );
+                    if !g.region.is_empty() {
+                        href.push_str(&format!("&region={}", url_encode_param(&g.region)));
+                    }
+                    if !g.city.is_empty() {
+                        href.push_str(&format!("&city={}", url_encode_param(&g.city)));
+                    }
                     SliceRow {
                         previous: None,
                         label: lbl,
@@ -3281,12 +3297,12 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         derecho_core::storage::migrations::apply_migrations(&db).unwrap();
         db.execute_batch("
-            INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,ai_referral,city,country,bytes) VALUES
-              ('example',5,zeroblob(16),'/plans',200,'human','js','ChatGPT','Chicago','US',0),
-              ('example',4,zeroblob(16),'/',200,'human','hybrid',NULL,NULL,NULL,0),
-              ('example',3,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,14541),
-              ('example',2,zeroblob(16),'/',200,'ai_crawler','server',NULL,NULL,NULL,0),
-              ('example',1,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,0);
+            INSERT INTO raw_events(site_id,ts,visitor_hash,path,status,traffic_kind,source,ai_referral,city,region,country,bytes) VALUES
+              ('example',5,zeroblob(16),'/plans',200,'human','js','ChatGPT','Chicago','IL','US',0),
+              ('example',4,zeroblob(16),'/',200,'human','hybrid',NULL,NULL,'Texas','US',0),
+              ('example',3,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,NULL,14541),
+              ('example',2,zeroblob(16),'/',200,'ai_crawler','server',NULL,NULL,NULL,NULL,0),
+              ('example',1,zeroblob(16),'/',200,'bot','server',NULL,NULL,NULL,NULL,0);
             UPDATE raw_events SET address_check='out_of_range',signature='invalid' WHERE ts=1;
         ").unwrap();
         let recent_events = recent_in_window(
@@ -3306,10 +3322,14 @@ mod tests {
             .skip(1)
             .map(|s| s.split_once("</dl>").unwrap().0)
             .collect();
-        assert!(details[0].contains("ChatGPT") && details[0].contains("Chicago, US"));
+        assert!(details[0].contains("ChatGPT") && details[0].contains("Chicago, IL, US"));
         assert!(!details[0].contains("Direct") && !details[0].contains("HTTP"));
         assert!(!details[0].contains("/plans"));
-        assert!(details[1].contains("Direct") && details[1].contains("<dd>200</dd>"));
+        assert!(
+            details[1].contains("Direct")
+                && details[1].contains("<dd>200</dd>")
+                && details[1].contains("Texas, US")
+        );
         for row in &details[..2] {
             for field in [
                 "Traffic",

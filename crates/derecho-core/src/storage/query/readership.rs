@@ -92,7 +92,7 @@ pub(super) fn populate(
         ($verified:expr) => { rusqlite::named_params! {
         ":site_id": site, ":from_ts": from, ":to_ts": to,
         ":page": filter.page, ":referrer": filter.referrer, ":country": filter.country,
-        ":city": filter.city, ":browser": filter.browser, ":os": filter.os,
+        ":region": filter.region, ":city": filter.city, ":browser": filter.browser, ":os": filter.os,
         ":device": filter.device, ":utm_source": filter.utm_source, ":utm_campaign": filter.utm_campaign,
         ":verified_only": $verified,
         } };

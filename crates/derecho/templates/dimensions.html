@@ -20,7 +20,7 @@
     {% if (history.raw && history.dimensions.countries.is_empty()) || (!history.raw && report.geo.is_empty()) %}<p class="empty">No locations recorded.</p>{% endif %}
     <div class="expanded places">
       {% for row in report.geo_locations %}
-      <a href="{{ self.url_location(row.country,row.city) }}">{{ row.format_label() }} · {{ row.hits }} {% if is_log_only && active_filters.is_empty() %}req{% else %}visits{% endif %}</a>
+      <a href="{{ self.url_location(row.country,row.region,row.city) }}">{{ row.format_label() }} · {{ row.hits }} {% if is_log_only && active_filters.is_empty() %}req{% else %}visits{% endif %}</a>
       {% endfor %}
       {% if report.geo_locations.is_empty() %}No city details recorded.{% endif %}
     </div>
