@@ -1,6 +1,6 @@
 {
   "name": "@derecho/edge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency Web-Standards edge observability bridge for Derecho (Cloudflare Workers/Pages, Vercel Edge Middleware, Netlify Edge Functions).",
   "license": "AGPL-3.0-only",
   "type": "module",

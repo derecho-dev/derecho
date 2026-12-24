@@ -7,6 +7,7 @@ import vm from "node:vm";
 
 import {
   AI_CRAWLERS,
+  EDGE_VERSION,
   KNOWN_BOTS,
   AI_REFERRAL_DOMAINS,
   canonicalizeIp,
@@ -56,6 +57,8 @@ function catalogPairs(isAi) {
 }
 
 // 1. Exact classifier table parity against derecho-core agent catalog & classify.rs
+const edgePkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
+assert.equal(EDGE_VERSION, edgePkg.version, "EDGE_VERSION drifted from packages/edge/package.json");
 assert.deepEqual(AI_CRAWLERS, catalogPairs(true), "AI_CRAWLERS drifted from derecho-core agent_catalog.json");
 assert.deepEqual(KNOWN_BOTS, catalogPairs(false), "KNOWN_BOTS drifted from derecho-core agent_catalog.json");
 assert.deepEqual(
